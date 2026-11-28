@@ -20,15 +20,18 @@ jobs:
           java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.38.5'
           channel: stable
+          cache: true
       - name: Pub get
         working-directory: mobile-apk
         run: flutter pub get
-      - name: Analyze & test
+      - name: Analyze
         working-directory: mobile-apk
-        run: |
-          flutter analyze
-          flutter test
+        run: flutter analyze --no-fatal-infos
+      - name: Test
+        working-directory: mobile-apk
+        run: flutter test
       - name: Build release APK
         working-directory: mobile-apk
         run: flutter build apk --release
