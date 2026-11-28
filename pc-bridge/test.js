@@ -16,6 +16,8 @@ async function main() {
   assert(srv.includes("'/api/pair'"), 'interactive PC pairing endpoint must exist');
   assert(srv.includes("'screenAck'"), 'stream backpressure ACK must exist');
   assert(srv.includes('startBrainWatch'), 'brain directory watch must exist');
+  const rhSrc = fs.readFileSync(path.join(__dirname, 'remoteHelper.js'), 'utf8');
+  assert(rhSrc.includes('ensureWorkerExe'), 'auto-compile fallback for remote-worker.exe must exist');
 
   const html = fs.readFileSync(path.join(__dirname, 'web.html'), 'utf8');
   assert(html.includes('&#39;') && html.includes('&quot;'), 'esc() must escape quotes');

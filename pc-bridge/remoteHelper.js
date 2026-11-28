@@ -1,9 +1,27 @@
 'use strict';
 
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 
 const WORKER_EXE = path.join(__dirname, 'remote-worker.exe');
+const WORKER_CS = path.join(__dirname, 'RemoteWorker.cs');
+
+function ensureWorkerExe() {
+  if (fs.existsSync(WORKER_EXE)) return true;
+  if (!fs.existsSync(WORKER_CS)) return false;
+  const winDir = process.env.WINDIR || 'C:\\Windows';
+  const csc = [
+    path.join(winDir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    path.join(winDir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')
+  ].find((p) => fs.existsSync(p));
+  if (!csc) return false;
+  execFileSync(csc, [
+    '/nologo', '/optimize', `/out:${WORKER_EXE}`,
+    '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', WORKER_CS
+  ], { windowsHide: true });
+  return fs.existsSync(WORKER_EXE);
+}
 
 /**
  * Persistent native .NET worker for low-latency JPEG screen capture and Win32 mouse/keyboard input.
@@ -18,6 +36,9 @@ class RemoteHelper {
 
   start() {
     if (this.proc) return;
+    if (!ensureWorkerExe()) {
+      throw new Error('remote-worker.exe missing and .NET csc.exe compiler not found');
+    }
     this.proc = spawn(WORKER_EXE, [], {
       windowsHide: true
     });
