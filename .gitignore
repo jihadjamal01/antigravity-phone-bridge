@@ -1,6 +1,9 @@
 # Secrets & local runtime state
 .bridge-token
 .agy-env.json
+*.jks
+*.keystore
+key.properties
 
 # Node & build artifacts
 node_modules/
