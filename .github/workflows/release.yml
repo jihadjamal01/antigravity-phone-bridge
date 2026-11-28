@@ -1,6 +1,7 @@
 name: Build & Release
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'v*'
@@ -20,10 +21,17 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - working-directory: mobile-apk
+      - name: Pub get
+        working-directory: mobile-apk
+        run: flutter pub get
+      - name: Analyze & test
+        working-directory: mobile-apk
         run: |
-          flutter pub get
-          flutter build apk --release
+          flutter analyze
+          flutter test
+      - name: Build release APK
+        working-directory: mobile-apk
+        run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
