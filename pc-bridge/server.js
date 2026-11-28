@@ -321,6 +321,12 @@ const AVAILABLE_MODELS = [
   { id: 'pro', label: 'Tier: Pro (Complex)' }
 ];
 
+    if (req.method === 'GET' && reqUrl.pathname === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(fs.readFileSync(path.join(__dirname, 'web.html'), 'utf8'));
+      return;
+    }
+
     if (req.method === 'GET' && reqUrl.pathname === '/api/models') {
       sendJson(res, 200, { models: AVAILABLE_MODELS });
       return;
