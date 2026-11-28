@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -129,6 +130,7 @@ class _BridgeShellState extends State<BridgeShell> {
   Uint8List? _screenshotBytes;
   bool _snapping = false;
   bool _liveScreen = false;
+  bool _ecoStream = true;
   String _screenMode = 'touch'; // 'touch' | 'cursor' | 'zoom'
   bool _fullScreen = false;
   bool _fsBarExpanded = false;
@@ -376,6 +378,23 @@ class _BridgeShellState extends State<BridgeShell> {
       ws.listen(
         (raw) {
           try {
+            if (raw is List<int>) {
+              final bytes = raw is Uint8List ? raw : Uint8List.fromList(raw);
+              if (bytes.length > 16) {
+                final bd = ByteData.sublistView(bytes, 0, 16);
+                if (mounted) {
+                  setState(() {
+                    _screenshotBytes = Uint8List.sublistView(bytes, 16);
+                    _screenW = bd.getInt32(0, Endian.little);
+                    _screenH = bd.getInt32(4, Endian.little);
+                    _screenLeft = bd.getInt32(8, Endian.little);
+                    _screenTop = bd.getInt32(12, Endian.little);
+                  });
+                }
+                ws.add('{"type":"screenAck"}');
+              }
+              return;
+            }
             final msg = jsonDecode(raw.toString()) as Map<String, dynamic>;
             if (msg['type'] == 'screenFrame' && msg['base64'] != null) {
               if (mounted) {
@@ -387,6 +406,7 @@ class _BridgeShellState extends State<BridgeShell> {
                   _screenTop = int.tryParse(msg['top'].toString()) ?? 0;
                 });
               }
+              ws.add('{"type":"screenAck"}');
             } else if (msg['type'] == 'messages' && msg['conversationId'] == _activeId) {
               final list = (msg['messages'] as List<dynamic>? ?? [])
                   .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
@@ -749,13 +769,29 @@ class _BridgeShellState extends State<BridgeShell> {
     }
   }
 
+  void _sendStartScreen() {
+    _ws?.add(jsonEncode({
+      'type': 'startScreen',
+      'fps': _ecoStream ? 10 : 15,
+      'quality': _ecoStream ? 26 : 45,
+      'maxWidth': _ecoStream ? 854 : 1280,
+      'binary': true,
+      'ack': true,
+    }));
+  }
+
   void _toggleLiveScreen() {
     setState(() => _liveScreen = !_liveScreen);
     if (_liveScreen) {
-      _ws?.add(jsonEncode({'type': 'startScreen', 'fps': 15, 'quality': 40, 'maxWidth': 1280}));
+      _sendStartScreen();
     } else {
       _ws?.add(jsonEncode({'type': 'stopScreen'}));
     }
+  }
+
+  void _toggleStreamQuality() {
+    setState(() => _ecoStream = !_ecoStream);
+    if (_liveScreen) _sendStartScreen();
   }
 
   void _queueMouseMove(double dx, double dy) {
@@ -2104,6 +2140,8 @@ class _BridgeShellState extends State<BridgeShell> {
                     _miniFsBtn(_liveScreen ? Icons.pause : Icons.play_arrow,
                         _liveScreen ? _emerald : _accent, _toggleLiveScreen),
                     _miniFsBtn(_screenModeIcon, Colors.white, _cycleScreenMode),
+                    _miniFsBtn(_ecoStream ? Icons.speed : Icons.hd, _ecoStream ? _emerald : _accent,
+                        _toggleStreamQuality),
                     if (_screenMode == 'cursor')
                       _miniFsBtn(Icons.settings, Colors.white, _cursorSettingsDialog),
                     _miniFsBtn(Icons.keyboard, Colors.white, _remoteTextDialog),
@@ -2159,6 +2197,12 @@ class _BridgeShellState extends State<BridgeShell> {
                     tooltip: 'Cursor Settings',
                   ),
                 ],
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  onPressed: _toggleStreamQuality,
+                  icon: Icon(_ecoStream ? Icons.speed : Icons.hd, size: 18),
+                  label: Text(_ecoStream ? 'Eco' : 'HD'),
+                ),
                 const SizedBox(width: 8),
                 FilledButton.tonalIcon(
                   onPressed: _remoteTextDialog,

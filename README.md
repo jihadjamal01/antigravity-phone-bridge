@@ -32,14 +32,15 @@ Control **Antigravity CLI**, **Git**, **PC Terminal**, **Clipboard**, and your *
 - **Attachments:** Attach images, PDFs, or files from your phone (`📎`)—uploaded over LAN to `tempmediaStorage` and linked into the chat message.
 
 ### 2. Git Workspace Manager
+- **Auto Git Repo Detection:** Automatically detects the active Git repository from your recent Antigravity conversations (and lists detected repos under **Change**).
 - View changed file counts and total `+added` / `-deleted` line stats.
 - Tap any file for a syntax-colored unified diff.
 - One-tap **Pull**, **Commit**, **Push**, and **Discard/Remove** (single file or all changes).
-- Switch active PC workspace directory from the phone.
 
 ### 3. AnyDesk-Style Remote PC Screen
-- **15 FPS Live JPEG Stream:** Native `.NET` worker (`RemoteWorker.cs`) captures `VirtualScreen` including the real Windows hardware mouse cursor (`GetCursorInfo` + `DrawIcon`).
-- **Fullscreen Mode:** Collapsible floating top-right pill (`Live`, `Mode`, `Cursor Settings`, `Keyboard`, `Exit Fullscreen`).
+- **Low-Latency Binary Stream:** Native `.NET` worker (`RemoteWorker.cs`) captures `VirtualScreen` including the real Windows hardware mouse cursor (`GetCursorInfo` + `DrawIcon`) over binary WebSocket frames with 1-frame ACK backpressure and duplicate-frame skipping.
+- **Eco / HD Presets:** Defaults to **Eco** (`854px`, `q=26`, `10 FPS`) for smooth cellular/VPN control, with a 1-tap toggle to **HD** (`1280px`, `q=45`, `15 FPS`) on fast Wi-Fi.
+- **Fullscreen Mode:** Collapsible floating top-right pill (`Live`, `Mode`, `Eco/HD`, `Cursor Settings`, `Keyboard`, `Exit Fullscreen`).
 - **3 Control Modes:**
   - **Touch:** Tap to left-click, double-tap to double-click, long-press to right-click, vertical drag to scroll.
   - **Cursor (Trackpad):** Smooth relative cursor movement with a **Gear (`⚙️`)** panel (`0.5x–6.0x` sensitivity slider, precision nudge D-pad, `L-Click`, `R-Click`).
@@ -49,7 +50,8 @@ Control **Antigravity CLI**, **Git**, **PC Terminal**, **Clipboard**, and your *
 ### 4. PC Tools & Zero-Config LAN Pairing
 - **PC Terminal:** Run shell commands on the PC workspace with quick chips (`git status`, `node -v`, `dir`).
 - **Clipboard Sync:** Pull text from or push text to the Windows clipboard.
-- **UDP Auto-Discovery (`7891`):** Automatically finds your PC on the same Wi-Fi without hardcoding IPs; also supports **Paste URL** (`http://ip:port/?token=...`) and manual IP/Port/Token.
+- **UDP Auto-Discovery (`7891`) & 1-Tap PC Pairing:** Automatically finds your PC on the same Wi-Fi without broadcasting the secret token; tap **Pair with PC** and click **Yes** on the Windows confirmation popup (or use **Paste URL** / manual IP, Port, and Token).
+- **Use Outside Home Wi-Fi (Tailscale):** Install [Tailscale](https://tailscale.com/download) on PC and phone, then connect to your PC's `100.x.y.z` Tailscale IP (`http://<TAILSCALE_IP>:7890/?token=<TOKEN>`).
 - **Auto-Reconnect Across Restarts:** Registers an `ONLOGON` Windows Scheduled Task and auto-detects live Antigravity `hub_<port>.json` daemons.
 
 ---
@@ -123,18 +125,20 @@ flutter build apk --release
 Output APK: `mobile-apk/build/app/outputs/flutter-apk/app-release.apk`
 
 ### Connect Phone to PC
-1. Connect your Android phone and Windows PC to the **same Wi-Fi network**.
-2. Open **Antigravity Bridge** on your phone.
-3. It will auto-discover your PC via UDP port `7891`, or tap the **Wi-Fi** icon to **Scan Wi-Fi**, **Paste URL**, or enter IP/Port/Token manually.
+1. Connect your Android phone and Windows PC to the **same Wi-Fi network** (or both on **Tailscale** for remote access).
+2. Open **Antigravity Bridge** on your phone — it discovers your PC via UDP port `7891` (or enter your PC's Tailscale `100.x.y.z` IP).
+3. Tap **Pair with PC** and click **Yes** on the Windows approval popup (or tap **Paste URL** / enter the token from `pc-bridge/.bridge-token`). It stays saved for future sessions.
 
 ---
 
 ## HTTP & WebSocket API
 
-All requests require `?token=<TOKEN>` or header `x-bridge-token: <TOKEN>`.
+All requests (except `POST /api/pair`) require `?token=<TOKEN>` or header `x-bridge-token: <TOKEN>`.
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
+| `/api/pair` | `POST` | Request pairing token (shows Windows Yes/No approval prompt on PC) |
+| `/api/workspace` | `GET` / `POST` | Get active workspace + detected Git repos, or set workspace |
 | `/api/conversations` | `GET` | List Antigravity chat sessions |
 | `/api/conversations/:id` | `GET` | Get parsed chat messages & active model |
 | `/api/conversations/new` | `POST` | Start a new chat (`{ prompt, model }`) |
@@ -149,13 +153,14 @@ All requests require `?token=<TOKEN>` or header `x-bridge-token: <TOKEN>`.
 | `/api/git/pull` / `commit` / `push` | `POST` | Git sync operations |
 | `/api/exec` | `POST` | Execute shell command in workspace |
 | `/api/clipboard` | `GET` / `POST` | Read or write Windows clipboard |
-| `ws://<ip>:7890/?token=...` | `WS` | Real-time chat updates & live screen stream |
+| `ws://<ip>:7890/?token=...` | `WS` | Real-time chat updates & binary/JSON live screen stream |
 
 ---
 
 ## Security
-- Traffic stays strictly on your local Wi-Fi/LAN.
-- Every HTTP/WebSocket request is authenticated with a cryptographically random pairing token stored locally in `.bridge-token` (gitignored).
+- Traffic stays on your local Wi-Fi/LAN (or encrypted WireGuard mesh when using Tailscale).
+- Every HTTP/WebSocket request is verified in constant time (`crypto.timingSafeEqual`) against the random pairing token stored locally in `.bridge-token` (gitignored).
+- UDP discovery does not broadcast tokens by default (set `AGY_DISCOVER_TOKEN=1` only if you want zero-click token discovery on a trusted home LAN).
 - Never commit `.bridge-token` or `.agy-env.json`.
 
 ## License

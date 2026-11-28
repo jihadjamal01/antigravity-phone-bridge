@@ -195,6 +195,7 @@
         <button id="liveBtn" class="btn" onclick="toggleLive()">Live</button>
         <button class="btn sec" onclick="snapOnce()">Snap</button>
         <button id="modeBtn" class="btn sec" onclick="cycleMode()">Touch</button>
+        <button id="qualBtn" class="btn sec" onclick="toggleQual()">Eco</button>
         <button class="btn sec" onclick="openKb()">Keyboard</button>
         <button class="btn sec" onclick="toggleFs()">Full</button>
       </div>
@@ -485,12 +486,26 @@ async function snapOnce() {
     document.getElementById('screenImg').src = 'data:image/jpeg;base64,' + d.base64;
   } catch (e) { showErr(e); }
 }
+let ecoMode = true, lastFrameUrl = '';
+function startStream() {
+  if (!ws || ws.readyState !== 1) return;
+  const cfg = ecoMode ? {fps:10,quality:26,maxWidth:854} : {fps:15,quality:45,maxWidth:1280};
+  ws.send(JSON.stringify({type:'startScreen', ...cfg, binary:true, ack:true}));
+}
+function toggleQual() {
+  ecoMode = !ecoMode;
+  document.getElementById('qualBtn').textContent = ecoMode ? 'Eco' : 'HD';
+  if (liveOn) startStream();
+}
 function toggleLive() {
   liveOn = !liveOn;
   document.getElementById('liveBtn').textContent = liveOn ? 'Live ON' : 'Live';
   document.getElementById('liveBtn').className = liveOn ? 'btn ok' : 'btn';
   document.getElementById('fsLiveBtn').className = liveOn ? 'btn ok' : 'btn';
-  if (ws && ws.readyState === 1) ws.send(JSON.stringify(liveOn ? {type:'startScreen',fps:15,quality:40,maxWidth:1280} : {type:'stopScreen'}));
+  if (ws && ws.readyState === 1) {
+    if (liveOn) startStream();
+    else ws.send(JSON.stringify({type:'stopScreen'}));
+  }
 }
 function cycleMode() {
   screenMode = screenMode === 'touch' ? 'cursor' : 'touch';
@@ -566,14 +581,26 @@ async function setClip() { try { await api('/api/clipboard',{method:'POST',heade
 function connectWs() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${proto}//${location.host}/?token=${encodeURIComponent(TOKEN)}`);
+  ws.binaryType = 'arraybuffer';
   ws.onopen = () => { document.getElementById('dot').classList.add('on'); if (activeId) ws.send(JSON.stringify({type:'watch',conversationId:activeId})); };
   ws.onclose = () => { document.getElementById('dot').classList.remove('on'); setTimeout(connectWs, 2000); };
   ws.onmessage = e => {
+    if (e.data instanceof ArrayBuffer && e.data.byteLength > 16) {
+      const dv = new DataView(e.data, 0, 16);
+      screenMeta = {w:dv.getInt32(0,true),h:dv.getInt32(4,true),l:dv.getInt32(8,true),t:dv.getInt32(12,true)};
+      const url = URL.createObjectURL(new Blob([e.data.slice(16)], {type:'image/jpeg'}));
+      if (lastFrameUrl) URL.revokeObjectURL(lastFrameUrl);
+      lastFrameUrl = url;
+      document.getElementById('screenImg').src = url;
+      if (ws.readyState === 1) ws.send('{"type":"screenAck"}');
+      return;
+    }
     const msg = JSON.parse(e.data);
     if (msg.type === 'messages' && msg.conversationId === activeId) renderMsgs(msg.messages);
     else if (msg.type === 'screenFrame' && msg.base64) {
       screenMeta = {w:msg.width,h:msg.height,l:msg.left,t:msg.top};
       document.getElementById('screenImg').src = 'data:image/jpeg;base64,' + msg.base64;
+      if (ws.readyState === 1) ws.send('{"type":"screenAck"}');
     }
   };
 }

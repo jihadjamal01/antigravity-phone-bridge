@@ -705,9 +705,14 @@ wss.on('connection', (ws) => {
   let screenTimer = null;
   let streaming = false;
   let busy = false;
+  let waitingAck = false;
+  let lastSentAt = 0;
+  let lastJpeg = null;
 
   const stopStream = () => {
     streaming = false;
+    waitingAck = false;
+    lastJpeg = null;
     if (screenTimer) {
       clearInterval(screenTimer);
       screenTimer = null;
@@ -720,18 +725,39 @@ wss.on('connection', (ws) => {
       if (msg.type === 'watch' && msg.conversationId) {
         clients.set(ws, msg.conversationId);
         ensureWatch(msg.conversationId);
+      } else if (msg.type === 'screenAck') {
+        waitingAck = false;
       } else if (msg.type === 'startScreen') {
         stopStream();
         streaming = true;
-        const fps = Math.min(20, Math.max(1, Number(msg.fps || 15)));
-        const quality = Math.min(85, Math.max(25, Number(msg.quality || 40)));
-        const maxWidth = Number(msg.maxWidth || 1280);
+        const fps = Math.min(20, Math.max(1, Number(msg.fps || 12)));
+        const quality = Math.min(85, Math.max(15, Number(msg.quality || 30)));
+        const maxWidth = Number(msg.maxWidth || 960);
+        const useBinary = msg.binary === true;
+        const useAck = msg.ack === true;
         screenTimer = setInterval(async () => {
-          if (!streaming || busy || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 512 * 1024) return;
+          if (!streaming || busy || ws.readyState !== WebSocket.OPEN) return;
+          if (useAck && waitingAck && Date.now() - lastSentAt < 1500) return;
+          if (ws.bufferedAmount > 64 * 1024) return;
           busy = true;
           try {
             const frame = await remote.snapJpeg(quality, maxWidth);
-            if (ws.readyState === WebSocket.OPEN) {
+            if (ws.readyState !== WebSocket.OPEN) return;
+            const jpeg = Buffer.from(frame.base64, 'base64');
+            const now = Date.now();
+            if (lastJpeg && Buffer.compare(jpeg, lastJpeg) === 0 && now - lastSentAt < 2500) return;
+            lastJpeg = jpeg;
+            lastSentAt = now;
+            if (useAck) waitingAck = true;
+            if (useBinary) {
+              const pkt = Buffer.allocUnsafe(16 + jpeg.length);
+              pkt.writeInt32LE(frame.width | 0, 0);
+              pkt.writeInt32LE(frame.height | 0, 4);
+              pkt.writeInt32LE(frame.left | 0, 8);
+              pkt.writeInt32LE(frame.top | 0, 12);
+              jpeg.copy(pkt, 16);
+              ws.send(pkt, { binary: true });
+            } else {
               ws.send(JSON.stringify({ type: 'screenFrame', ...frame }));
             }
           } catch {} finally {
