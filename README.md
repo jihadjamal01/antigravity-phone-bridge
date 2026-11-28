@@ -10,6 +10,16 @@ Control **Antigravity CLI**, **Git**, **PC Terminal**, **Clipboard**, and your *
 
 ---
 
+## Download & Quick Start (No Build Required)
+
+1. Go to [**Releases → Latest**](https://github.com/jihadjamal01/antigravity-phone-bridge/releases/latest) and download:
+   - **`antigravity-bridge.apk`** → install on your Android phone.
+   - **`antigravity-phone-bridge-pc.zip`** → extract on your Windows PC.
+2. On your PC (requires [Node.js 18+](https://nodejs.org/) and Antigravity), double-click `install.bat`.
+3. Open **Antigravity Bridge** on your phone (same Wi-Fi) — it auto-discovers your PC.
+
+---
+
 ## Features
 
 ### 1. Antigravity CLI Chat

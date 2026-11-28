@@ -1,0 +1,62 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - working-directory: mobile-apk
+        run: |
+          flutter pub get
+          flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: mobile-apk/build/app/outputs/flutter-apk/app-release.apk
+
+  build-pc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile remote-worker.exe
+        shell: cmd
+        run: |
+          C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /optimize /out:pc-bridge\remote-worker.exe /r:System.Drawing.dll /r:System.Windows.Forms.dll pc-bridge\RemoteWorker.cs
+      - name: Package PC Bridge ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path pc-bridge\* -DestinationPath antigravity-phone-bridge-pc.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-bridge-zip
+          path: antigravity-phone-bridge-pc.zip
+
+  publish:
+    needs: [build-android, build-pc]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Rename APK
+        run: mv dist/android-apk/app-release.apk dist/antigravity-bridge.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/antigravity-bridge.apk
+            dist/pc-bridge-zip/antigravity-phone-bridge-pc.zip
