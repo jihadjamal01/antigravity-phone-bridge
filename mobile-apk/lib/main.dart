@@ -93,6 +93,7 @@ class _BridgeShellState extends State<BridgeShell> {
   String _pcName = 'PC';
   int? _pingMs;
   List<Map<String, dynamic>> _discoveredPcs = [];
+  Map<String, String> _tokensByHost = {};
   String _selectedModel = 'gemini-4-hydrogen-medium';
   String _activeChatModel = '';
   String _workspace = '';
@@ -181,14 +182,28 @@ class _BridgeShellState extends State<BridgeShell> {
       }
       if (await f.exists()) {
         final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+        final rawTokens = j['tokens'];
+        final loadedTokens = <String, String>{};
+        if (rawTokens is Map) {
+          rawTokens.forEach((k, v) {
+            if (v != null && v.toString().isNotEmpty) loadedTokens[k.toString()] = v.toString();
+          });
+        }
         if ((j['host'] ?? '').toString().isNotEmpty) {
+          final h = j['host'].toString();
+          final p = int.tryParse(j['port'].toString()) ?? 7890;
+          final t = (j['token'] ?? '').toString();
+          if (t.isNotEmpty) loadedTokens['$h:$p'] = t;
           setState(() {
-            _host = j['host'].toString();
-            _port = int.tryParse(j['port'].toString()) ?? 7890;
-            _token = (j['token'] ?? '').toString();
+            _host = h;
+            _port = p;
+            _token = t;
             _pcName = (j['pcName'] ?? 'PC').toString();
+            _tokensByHost = loadedTokens;
           });
           await _saveConfig();
+        } else if (loadedTokens.isNotEmpty) {
+          setState(() => _tokensByHost = loadedTokens);
         }
       }
     } catch (_) {}
@@ -196,17 +211,30 @@ class _BridgeShellState extends State<BridgeShell> {
 
   Future<void> _saveConfig() async {
     try {
+      if (_host.isNotEmpty && _token.isNotEmpty) {
+        _tokensByHost['$_host:$_port'] = _token;
+      }
       final f = File(await _configFilePath());
-      await f.writeAsString(jsonEncode({'host': _host, 'port': _port, 'token': _token, 'pcName': _pcName}));
+      await f.writeAsString(jsonEncode({
+        'host': _host,
+        'port': _port,
+        'token': _token,
+        'pcName': _pcName,
+        'tokens': _tokensByHost,
+      }));
     } catch (_) {}
   }
 
   Future<void> _autoConnect() async {
     await _loadSavedConfig();
-    await _discoverLanPc();
-    if (_host.isEmpty) return;
+    final pcs = await _discoverLanPc();
+    if (_host.isEmpty || (pcs.length > 1 && !pcs.any((p) => p['ip'].toString() == _host))) {
+      if (pcs.length > 1) _toast('Found ${pcs.length} PCs — select your PC');
+      if (mounted) _settingsDialog();
+      return;
+    }
     if (_token.isEmpty) {
-      _toast('Found $_pcName — enter pairing token or paste URL');
+      _toast('Found $_pcName — tap Pair with PC');
       if (mounted) _settingsDialog();
       return;
     }
@@ -243,7 +271,8 @@ class _BridgeShellState extends State<BridgeShell> {
           try {
             final data = jsonDecode(utf8.decode(dg.data)) as Map<String, dynamic>;
             if (data['ip'] != null) {
-              found[data['ip'].toString()] = data;
+              final p = int.tryParse(data['port'].toString()) ?? 7890;
+              found['${data['ip']}:$p'] = data;
             }
           } catch (_) {}
         }
@@ -254,17 +283,16 @@ class _BridgeShellState extends State<BridgeShell> {
         final list = found.values.toList();
         setState(() {
           _discoveredPcs = list;
-          if (_host.isEmpty || list.length == 1) {
+          if (list.length == 1) {
             final first = list.first;
             final newHost = first['ip'].toString();
-            if (_host != newHost && (first['token'] ?? '').toString().isEmpty) {
-              // Keep existing token only if re-discovering same host
-            }
+            final newPort = int.tryParse(first['port'].toString()) ?? 7890;
+            final key = '$newHost:$newPort';
+            final discTok = (first['token'] ?? '').toString();
+            final savedTok = _tokensByHost[key] ?? (_host == newHost && _port == newPort ? _token : '');
             _host = newHost;
-            _port = int.tryParse(first['port'].toString()) ?? 7890;
-            if ((first['token'] ?? '').toString().isNotEmpty) {
-              _token = first['token'].toString();
-            }
+            _port = newPort;
+            _token = discTok.isNotEmpty ? discTok : savedTok;
             _pcName = (first['name'] ?? 'PC').toString();
           }
         });
@@ -1352,13 +1380,16 @@ class _BridgeShellState extends State<BridgeShell> {
                                     sheetMsg = null;
                                   });
                                   final list = await _discoverLanPc();
-                                  if (list.isNotEmpty) {
+                                  if (list.length == 1) {
                                     hostCtrl.text = _host;
                                     portCtrl.text = _port.toString();
-                                    if (_token.isNotEmpty) tokenCtrl.text = _token;
+                                    tokenCtrl.text = _token;
                                     sheetMsg = tokenCtrl.text.trim().isEmpty
-                                        ? 'Found $_pcName. Enter token from pc-bridge/.bridge-token.'
+                                        ? 'Found $_pcName. Tap "Pair with PC" below.'
                                         : 'Found $_pcName.';
+                                    sheetMsgColor = _accent;
+                                  } else if (list.length > 1) {
+                                    sheetMsg = 'Found ${list.length} PCs — select your PC below.';
                                     sheetMsgColor = _accent;
                                   } else {
                                     sheetMsg = 'No PC found on Wi-Fi.';
@@ -1409,34 +1440,46 @@ class _BridgeShellState extends State<BridgeShell> {
                   ),
                   if (_discoveredPcs.isNotEmpty) ...[
                     const SizedBox(height: 12),
-                    const Text('Discovered PCs', style: TextStyle(fontSize: 12, color: _muted)),
+                    Text(
+                      _discoveredPcs.length > 1
+                          ? 'Discovered PCs (${_discoveredPcs.length}) — Select yours'
+                          : 'Discovered PCs',
+                      style: const TextStyle(fontSize: 12, color: _muted),
+                    ),
                     const SizedBox(height: 6),
-                    ..._discoveredPcs.map((pc) => Container(
-                          margin: const EdgeInsets.only(bottom: 6),
-                          decoration: BoxDecoration(
-                            color: _bg,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                                color: pc['ip'].toString() == hostCtrl.text ? _accent : _border),
-                          ),
-                          child: ListTile(
-                            dense: true,
-                            leading: const Icon(Icons.computer, color: _accent, size: 20),
-                            title: Text((pc['name'] ?? 'PC').toString(),
-                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                            subtitle: Text('${pc['ip']}:${pc['port']}',
-                                style: const TextStyle(fontSize: 11, color: _muted)),
-                            trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: _muted),
-                            onTap: () {
-                              hostCtrl.text = pc['ip'].toString();
-                              portCtrl.text = (pc['port'] ?? 7890).toString();
-                              final tok = (pc['token'] ?? '').toString();
-                              if (tok.isNotEmpty) tokenCtrl.text = tok;
-                              setState(() => _pcName = (pc['name'] ?? 'PC').toString());
-                              setSheet(() => sheetMsg = null);
-                            },
-                          ),
-                        )),
+                    ..._discoveredPcs.map((pc) {
+                      final pcIp = pc['ip'].toString();
+                      final pcPort = (pc['port'] ?? 7890).toString();
+                      final key = '$pcIp:$pcPort';
+                      final paired = _tokensByHost.containsKey(key) || (pc['token'] ?? '').toString().isNotEmpty;
+                      final selected = pcIp == hostCtrl.text && pcPort == portCtrl.text;
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        decoration: BoxDecoration(
+                          color: _bg,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: selected ? _accent : _border),
+                        ),
+                        child: ListTile(
+                          dense: true,
+                          leading: Icon(Icons.computer, color: selected ? _accent : _muted, size: 20),
+                          title: Text((pc['name'] ?? 'PC').toString(),
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                          subtitle: Text('$pcIp:$pcPort${paired ? '  •  Paired' : ''}',
+                              style: TextStyle(fontSize: 11, color: paired ? _emerald : _muted)),
+                          trailing: Icon(selected ? Icons.check_circle : Icons.arrow_forward_ios,
+                              size: selected ? 18 : 14, color: selected ? _accent : _muted),
+                          onTap: () {
+                            hostCtrl.text = pcIp;
+                            portCtrl.text = pcPort;
+                            final tok = (pc['token'] ?? '').toString();
+                            tokenCtrl.text = tok.isNotEmpty ? tok : (_tokensByHost[key] ?? '');
+                            setState(() => _pcName = (pc['name'] ?? 'PC').toString());
+                            setSheet(() => sheetMsg = null);
+                          },
+                        ),
+                      );
+                    }),
                   ],
                   const SizedBox(height: 12),
                   Row(
