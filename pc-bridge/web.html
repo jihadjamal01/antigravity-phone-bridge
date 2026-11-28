@@ -302,6 +302,12 @@ function renderMsgs(msgs) {
       const body = document.createElement('div');
       body.innerHTML = renderMd(m.text);
       d.appendChild(body);
+      if (m.toolOutputs && m.toolOutputs.length) {
+        const det = document.createElement('details');
+        det.style.marginTop = '8px';
+        det.innerHTML = `<summary style="font-size:11px;color:var(--accent);cursor:pointer">View Output (${m.toolOutputs.length})</summary><pre class="out" style="margin-top:6px">${esc(m.toolOutputs.join('\n---\n'))}</pre>`;
+        d.appendChild(det);
+      }
     }
     if (m.tools && m.tools.length) {
       const tr = document.createElement('div');

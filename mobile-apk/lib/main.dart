@@ -44,13 +44,15 @@ class ChatMessage {
   final String role;
   final String text;
   final List<String> tools;
+  final List<String> toolOutputs;
 
-  ChatMessage({required this.role, required this.text, this.tools = const []});
+  ChatMessage({required this.role, required this.text, this.tools = const [], this.toolOutputs = const []});
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
         role: (j['role'] ?? 'assistant').toString(),
         text: (j['text'] ?? '').toString(),
         tools: (j['tools'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
+        toolOutputs: (j['toolOutputs'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
       );
 }
 
@@ -1524,6 +1526,34 @@ class _BridgeShellState extends State<BridgeShell> {
                             isUser
                                 ? SelectableText(m.text, style: const TextStyle(fontSize: 14, height: 1.45))
                                 : _MarkdownMessage(text: m.text),
+                            if (m.toolOutputs.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Theme(
+                                  data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                                  child: ExpansionTile(
+                                    tilePadding: EdgeInsets.zero,
+                                    dense: true,
+                                    title: Text('View Output (${m.toolOutputs.length})',
+                                        style: const TextStyle(fontSize: 11, color: _accent, fontWeight: FontWeight.w600)),
+                                    children: [
+                                      Container(
+                                        width: double.infinity,
+                                        padding: const EdgeInsets.all(10),
+                                        decoration: BoxDecoration(
+                                          color: _bg,
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: _border),
+                                        ),
+                                        child: SelectableText(
+                                          m.toolOutputs.join('\n---\n'),
+                                          style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: _muted),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             if (m.tools.isNotEmpty)
                               Padding(
                                 padding: const EdgeInsets.only(top: 8),

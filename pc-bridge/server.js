@@ -64,6 +64,30 @@ function extractUserText(raw) {
   return (m ? m[1] : raw).trim();
 }
 
+function cleanArgVal(v) {
+  if (v === undefined || v === null) return '';
+  let s = String(v).trim();
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) s = s.slice(1, -1);
+  return s;
+}
+
+function summarizeToolCall(t) {
+  const args = t.args || {};
+  const summary = cleanArgVal(args.toolSummary);
+  const pathVal = cleanArgVal(args.Path);
+  const cmdVal = cleanArgVal(args.CommandLine);
+  const actionVal = cleanArgVal(args.Action);
+  const taskVal = cleanArgVal(args.TaskId);
+  const detail = summary || pathVal || cmdVal || (actionVal ? `${actionVal} ${taskVal}`.trim() : '') || cleanArgVal(args.Prompt);
+  const shortDetail = detail.length > 140 ? detail.slice(0, 140) + '...' : detail;
+  return {
+    name: t.name || 'tool',
+    summary: shortDetail,
+    command: cmdVal,
+    path: pathVal
+  };
+}
+
 function parseTranscriptLines(content) {
   const messages = [];
   let model = '';
@@ -79,15 +103,32 @@ function parseTranscriptLines(content) {
         }
       } else if (entry.type === 'PLANNER_RESPONSE') {
         const text = (entry.response || entry.content || '').trim();
-        const tools = Array.isArray(entry.tool_calls) ? entry.tool_calls.map((t) => t.name) : [];
+        const rawCalls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
+        const tools = rawCalls.map((t) => t.name);
+        const toolDetails = rawCalls.map(summarizeToolCall);
+        const fallbackText = toolDetails
+          .map((td) => `- **${td.name}**${td.summary ? `: \`${td.summary}\`` : ''}`)
+          .join('\n');
         if (text || tools.length) {
           messages.push({
             id: entry.step_index,
             role: 'assistant',
-            text: text || `[Tools: ${tools.join(', ')}]`,
+            text: text || fallbackText,
             tools,
+            toolDetails,
+            toolOutputs: [],
             time: entry.created_at || ''
           });
+        }
+      } else if (entry.type === 'GENERIC' && messages.length) {
+        const last = messages[messages.length - 1];
+        if (last.role === 'assistant' && entry.content) {
+          const out = String(entry.content).trim();
+          const cleaned = out.replace(/^(Created At|Completed At):.*\r?\n?/gm, '').trim();
+          if (cleaned) {
+            last.toolOutputs = last.toolOutputs || [];
+            last.toolOutputs.push(cleaned.length > 800 ? cleaned.slice(0, 800) + '\n...' : cleaned);
+          }
         }
       }
     } catch {}
