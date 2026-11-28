@@ -1504,6 +1504,23 @@ class _BridgeShellState extends State<BridgeShell> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            if (!isUser)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text('Antigravity', style: TextStyle(fontSize: 11, color: _muted, fontWeight: FontWeight.w600)),
+                                    InkWell(
+                                      onTap: () {
+                                        Clipboard.setData(ClipboardData(text: m.text));
+                                        _toast('Copied');
+                                      },
+                                      child: const Icon(Icons.copy, size: 14, color: _muted),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             isUser
                                 ? SelectableText(m.text, style: const TextStyle(fontSize: 14, height: 1.45))
                                 : _MarkdownMessage(text: m.text),
@@ -1763,7 +1780,13 @@ class _BridgeShellState extends State<BridgeShell> {
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: color.withValues(alpha: 0.35)),
       ),
-      child: Text(text, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color)),
+      child: Text(text,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: color,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          )),
     );
   }
 
