@@ -1580,11 +1580,19 @@ class _BridgeShellState extends State<BridgeShell> {
                 ),
               Row(
                 children: [
-                  IconButton(
-                    onPressed: _sending ? null : _pickAttachment,
-                    icon: const Icon(Icons.attach_file, color: _muted),
-                    tooltip: 'Attach file or image',
+                  Container(
+                    decoration: BoxDecoration(
+                      color: _card,
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(color: _border),
+                    ),
+                    child: IconButton(
+                      onPressed: _sending ? null : _pickAttachment,
+                      icon: const Icon(Icons.attach_file, color: _accent, size: 20),
+                      tooltip: 'Attach file or image',
+                    ),
                   ),
+                  const SizedBox(width: 6),
                   Expanded(
                     child: TextField(
                       controller: _inputCtrl,
