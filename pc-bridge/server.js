@@ -417,10 +417,13 @@ function sendJson(res, status, data) {
 const watchers = new Map();
 const clients = new Map();
 
-function ensureWatch(convId) {
+function ensureWatch(convId, retries = 10) {
   if (!convId || watchers.has(convId)) return;
   const tPath = getTranscriptPath(convId);
-  if (!fs.existsSync(tPath)) return;
+  if (!fs.existsSync(tPath)) {
+    if (retries > 0) setTimeout(() => ensureWatch(convId, retries - 1), 300);
+    return;
+  }
 
   let timer;
   const watcher = fs.watch(tPath, () => {
@@ -440,6 +443,24 @@ function ensureWatch(convId) {
   });
   watchers.set(convId, watcher);
 }
+
+let brainTimer = null;
+function startBrainWatch() {
+  if (!fs.existsSync(BRAIN_DIR)) return;
+  fs.watch(BRAIN_DIR, () => {
+    clearTimeout(brainTimer);
+    brainTimer = setTimeout(async () => {
+      try {
+        const conversations = await listConversations();
+        const payload = JSON.stringify({ type: 'conversations', conversations });
+        for (const ws of clients.keys()) {
+          if (ws.readyState === WebSocket.OPEN) ws.send(payload);
+        }
+      } catch {}
+    }, 400);
+  });
+}
+startBrainWatch();
 
 function cleanupWatchers() {
   const active = new Set(clients.values());
@@ -518,7 +539,12 @@ const AVAILABLE_MODELS = [
     const convMatch = reqUrl.pathname.match(/^\/api\/conversations\/([^/]+)$/);
     if (req.method === 'GET' && convMatch) {
       const id = decodeURIComponent(convMatch[1]);
-      const raw = await fs.promises.readFile(getTranscriptPath(id), 'utf8');
+      const tPath = getTranscriptPath(id);
+      if (!fs.existsSync(tPath)) {
+        sendJson(res, 200, { conversationId: id, model: '', messages: [] });
+        return;
+      }
+      const raw = await fs.promises.readFile(tPath, 'utf8');
       if (!manualWorkspace) {
         const detected = detectGitRepoFromTranscript(raw);
         if (detected) activeWorkspace = detected;

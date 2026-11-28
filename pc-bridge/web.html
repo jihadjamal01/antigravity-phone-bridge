@@ -596,7 +596,16 @@ function connectWs() {
       return;
     }
     const msg = JSON.parse(e.data);
-    if (msg.type === 'messages' && msg.conversationId === activeId) renderMsgs(msg.messages);
+    if (msg.type === 'conversations' && Array.isArray(msg.conversations)) {
+      const sel = document.getElementById('convSelect');
+      sel.innerHTML = '';
+      msg.conversations.forEach(c => {
+        const o = document.createElement('option');
+        o.value = c.id; o.textContent = c.title;
+        sel.appendChild(o);
+      });
+      if (activeId) sel.value = activeId;
+    } else if (msg.type === 'messages' && msg.conversationId === activeId) renderMsgs(msg.messages);
     else if (msg.type === 'screenFrame' && msg.base64) {
       screenMeta = {w:msg.width,h:msg.height,l:msg.left,t:msg.top};
       document.getElementById('screenImg').src = 'data:image/jpeg;base64,' + msg.base64;

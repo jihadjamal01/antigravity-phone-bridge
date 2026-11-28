@@ -407,6 +407,17 @@ class _BridgeShellState extends State<BridgeShell> {
                 });
               }
               ws.add('{"type":"screenAck"}');
+            } else if (msg['type'] == 'conversations') {
+              final list = (msg['conversations'] as List<dynamic>? ?? [])
+                  .map((e) => ConversationItem(
+                        id: e['id'].toString(),
+                        title: e['title'].toString(),
+                        model: (e['model'] ?? '').toString(),
+                      ))
+                  .toList();
+              if (mounted) {
+                setState(() => _conversations = list);
+              }
             } else if (msg['type'] == 'messages' && msg['conversationId'] == _activeId) {
               final list = (msg['messages'] as List<dynamic>? ?? [])
                   .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
@@ -536,63 +547,98 @@ class _BridgeShellState extends State<BridgeShell> {
   }
 
   void _showChatsSheet() {
+    bool refreshing = false;
+    bool initialized = false;
     showModalBottomSheet(
       context: context,
       backgroundColor: _card,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 10),
-            Container(width: 40, height: 4, decoration: BoxDecoration(color: _border, borderRadius: BorderRadius.circular(4))),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
-              child: Row(
-                children: [
-                  const Text('Sessions', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  const Spacer(),
-                  FilledButton.icon(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _newChatDialog();
-                    },
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('New Chat'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          Future<void> refresh() async {
+            if (!ctx.mounted) return;
+            setSheet(() => refreshing = true);
+            try {
+              final data = await _api('/api/conversations');
+              final list = (data['conversations'] as List<dynamic>? ?? [])
+                  .map((e) => ConversationItem(
+                        id: e['id'].toString(),
+                        title: e['title'].toString(),
+                        model: (e['model'] ?? '').toString(),
+                      ))
+                  .toList();
+              if (mounted) setState(() => _conversations = list);
+            } catch (_) {}
+            if (ctx.mounted) setSheet(() => refreshing = false);
+          }
+
+          if (!initialized) {
+            initialized = true;
+            Future.microtask(refresh);
+          }
+
+          return SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(height: 10),
+                Container(width: 40, height: 4, decoration: BoxDecoration(color: _border, borderRadius: BorderRadius.circular(4))),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+                  child: Row(
+                    children: [
+                      const Text('Sessions', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                      const Spacer(),
+                      IconButton(
+                        onPressed: refreshing ? null : refresh,
+                        icon: refreshing
+                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.refresh, size: 20),
+                        tooltip: 'Refresh sessions',
+                      ),
+                      FilledButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _newChatDialog();
+                        },
+                        icon: const Icon(Icons.add, size: 18),
+                        label: const Text('New Chat'),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            ),
-            Flexible(
-              child: ListView.separated(
-                shrinkWrap: true,
-                itemCount: _conversations.length,
-                separatorBuilder: (_, _) => const Divider(height: 1, color: _border),
-                itemBuilder: (_, i) {
-                  final c = _conversations[i];
-                  final selected = c.id == _activeId;
-                  return ListTile(
-                    leading: Icon(
-                      selected ? Icons.chat_bubble : Icons.chat_bubble_outline,
-                      color: selected ? _accent : _muted,
-                      size: 20,
-                    ),
-                    title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 14, fontWeight: selected ? FontWeight.w600 : FontWeight.normal)),
-                    subtitle: c.model.isNotEmpty
-                        ? Text(c.model, style: const TextStyle(fontSize: 11, color: _muted))
-                        : null,
-                    trailing: selected ? const Icon(Icons.check_circle, color: _accent, size: 18) : null,
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      _openConversation(c.id);
+                ),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: _conversations.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1, color: _border),
+                    itemBuilder: (_, i) {
+                      final c = _conversations[i];
+                      final selected = c.id == _activeId;
+                      return ListTile(
+                        leading: Icon(
+                          selected ? Icons.chat_bubble : Icons.chat_bubble_outline,
+                          color: selected ? _accent : _muted,
+                          size: 20,
+                        ),
+                        title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 14, fontWeight: selected ? FontWeight.w600 : FontWeight.normal)),
+                        subtitle: c.model.isNotEmpty
+                            ? Text(c.model, style: const TextStyle(fontSize: 11, color: _muted))
+                            : null,
+                        trailing: selected ? const Icon(Icons.check_circle, color: _accent, size: 18) : null,
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _openConversation(c.id);
+                        },
+                      );
                     },
-                  );
-                },
-              ),
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
