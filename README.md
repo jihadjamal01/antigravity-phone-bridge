@@ -3,20 +3,23 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/PC-Windows%2010%2F11-0078D6.svg)](#pc-setup-windows)
 [![Platform: Android](https://img.shields.io/badge/Mobile-Android%20APK-3DDC84.svg)](#android-app-setup)
+[![Platform: iOS](https://img.shields.io/badge/Mobile-iOS%20Safari%20Web-000000.svg)](#ios--iphone--ipad-setup)
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933.svg)](https://nodejs.org/)
 [![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B.svg)](https://flutter.dev/)
 
-Control **Antigravity CLI**, **Git**, **PC Terminal**, **Clipboard**, and your **Windows Desktop** directly from your Android phone over your local Wi-Fi network—with zero cloud relay.
+Control **Antigravity CLI**, **Git**, **PC Terminal**, **Clipboard**, and your **Windows Desktop** directly from your **Android** or **iPhone / iPad (iOS Safari)** over your local Wi-Fi network—with zero cloud relay.
 
 ---
 
 ## Download & Quick Start (No Build Required)
 
-1. Go to [**Releases → Latest**](https://github.com/jihadjamal01/antigravity-phone-bridge/releases/latest) and download:
-   - **`antigravity-bridge.apk`** → install on your Android phone.
-   - **`antigravity-phone-bridge-pc.zip`** → extract on your Windows PC.
-2. On your PC (requires [Node.js 18+](https://nodejs.org/) and Antigravity), double-click `install.bat`.
-3. Open **Antigravity Bridge** on your phone (same Wi-Fi) — it auto-discovers your PC.
+### 1. PC Setup (Windows)
+1. Go to [**Releases → Latest**](https://github.com/jihadjamal01/antigravity-phone-bridge/releases/latest) and download **`antigravity-phone-bridge-pc.zip`** (requires [Node.js 18+](https://nodejs.org/) and Antigravity).
+2. Extract and double-click **`install.bat`** (only needed once).
+
+### 2. Connect Your Phone (Same Wi-Fi)
+- **Android:** Download and install **`antigravity-bridge.apk`** from [**Releases → Latest**](https://github.com/jihadjamal01/antigravity-phone-bridge/releases/latest), then open it—it auto-discovers your PC.
+- **iPhone / iPad (iOS):** No app install needed! Scan the QR code printed by the PC bridge (or open `http://<PC_LAN_IP>:7890/?token=<TOKEN>` in **Safari**). Tap **Share → Add to Home Screen** to use it like a native app.
 
 ---
 
@@ -57,6 +60,7 @@ Control **Antigravity CLI**, **Git**, **PC Terminal**, **Clipboard**, and your *
 antigravity-phone-bridge/
 ├── pc-bridge/
 │   ├── server.js           # LAN HTTP + WebSocket + UDP discovery server
+│   ├── web.html            # Mobile Web / iOS Safari PWA client
 │   ├── remoteHelper.js     # Persistent IPC wrapper for remote-worker.exe
 │   ├── RemoteWorker.cs     # Native .NET GDI+ screen capture & Win32 input worker
 │   ├── start-bridge.vbs    # Silent Windows background launcher
@@ -101,7 +105,13 @@ A terminal QR code and LAN URL (`http://<LAN_IP>:7890/?token=<TOKEN>`) will be p
 
 ---
 
-## Android App Setup
+### iOS / iPhone / iPad Setup
+iOS users do not need to install an APK or build anything:
+1. Start the PC bridge (`agy-phone` or `install.bat`) — it prints a QR code and LAN URL.
+2. On your iPhone/iPad (same Wi-Fi), scan the QR code or open `http://<PC_LAN_IP>:7890/?token=<TOKEN>` in **Safari**.
+3. Tap **Share → Add to Home Screen** for a full-screen app experience with Chat, Attachments, Git, Remote PC Screen, and Tools.
+
+### Android App Setup
 
 ### Build APK from Source
 Requires **Flutter SDK** and **Android SDK**:
