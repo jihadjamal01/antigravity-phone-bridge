@@ -1,15 +1,142 @@
 # Antigravity Phone Bridge
 
-Connect your Android phone to Antigravity CLI, Git, Terminal, Clipboard, and Remote PC Screen over local Wi-Fi.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform: Windows](https://img.shields.io/badge/PC-Windows%2010%2F11-0078D6.svg)](#pc-setup-windows)
+[![Platform: Android](https://img.shields.io/badge/Mobile-Android%20APK-3DDC84.svg)](#android-app-setup)
+[![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933.svg)](https://nodejs.org/)
+[![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B.svg)](https://flutter.dev/)
 
-## Structure
-- `pc-bridge/` — Node.js LAN HTTP/WebSocket server + native Windows remote worker (`RemoteWorker.cs`).
-- `mobile-apk/` — Flutter Android client (`lib/main.dart`).
+Control **Antigravity CLI**, **Git**, **PC Terminal**, **Clipboard**, and your **Windows Desktop** directly from your Android phone over your local Wi-Fi network—with zero cloud relay.
 
-## Quick Start (PC - Windows)
-1. Install **Node.js** and **Antigravity**.
-2. Open `pc-bridge/` and double-click `install.bat` (or run `npm install && node server.js`).
+---
 
-## Quick Start (Phone - Android)
-1. Build or install the APK from `mobile-apk/` (`flutter build apk --release`).
-2. Connect phone and PC to the same Wi-Fi and open the app — it auto-discovers your PC.
+## Features
+
+### 1. Antigravity CLI Chat
+- **Live WebSocket Streaming:** Watches Antigravity's local `transcript.jsonl` and streams responses in real time.
+- **PC-Style Markdown Rendering:** Headings, bullet/numbered lists, inline code pills, link labels, and dark monospace code blocks with a one-tap **Copy** button.
+- **Session & Model Management:** Switch between conversations, start `+ New` chats, pick AI models (`gemini-4-hydrogen-medium`, `flash`, `flash_lite`, `pro`), and tap **Review** on file-editing messages to inspect diffs.
+- **Attachments:** Attach images, PDFs, or files from your phone (`📎`)—uploaded over LAN to `tempmediaStorage` and linked into the chat message.
+
+### 2. Git Workspace Manager
+- View changed file counts and total `+added` / `-deleted` line stats.
+- Tap any file for a syntax-colored unified diff.
+- One-tap **Pull**, **Commit**, **Push**, and **Discard/Remove** (single file or all changes).
+- Switch active PC workspace directory from the phone.
+
+### 3. AnyDesk-Style Remote PC Screen
+- **15 FPS Live JPEG Stream:** Native `.NET` worker (`RemoteWorker.cs`) captures `VirtualScreen` including the real Windows hardware mouse cursor (`GetCursorInfo` + `DrawIcon`).
+- **Fullscreen Mode:** Collapsible floating top-right pill (`Live`, `Mode`, `Cursor Settings`, `Keyboard`, `Exit Fullscreen`).
+- **3 Control Modes:**
+  - **Touch:** Tap to left-click, double-tap to double-click, long-press to right-click, vertical drag to scroll.
+  - **Cursor (Trackpad):** Smooth relative cursor movement with a **Gear (`⚙️`)** panel (`0.5x–6.0x` sensitivity slider, precision nudge D-pad, `L-Click`, `R-Click`).
+  - **Zoom:** Pinch-to-zoom and pan.
+- **Full Laptop Keyboard:** Sticky modifier toggles (`Ctrl`, `Win`, `Alt`, `Shift`), `Esc`, `F1`–`F12`, `PrtSc`, `Del`, `QWERTY`, Arrow keys, `WinKey`, and quick text input.
+
+### 4. PC Tools & Zero-Config LAN Pairing
+- **PC Terminal:** Run shell commands on the PC workspace with quick chips (`git status`, `node -v`, `dir`).
+- **Clipboard Sync:** Pull text from or push text to the Windows clipboard.
+- **UDP Auto-Discovery (`7891`):** Automatically finds your PC on the same Wi-Fi without hardcoding IPs; also supports **Paste URL** (`http://ip:port/?token=...`) and manual IP/Port/Token.
+- **Auto-Reconnect Across Restarts:** Registers an `ONLOGON` Windows Scheduled Task and auto-detects live Antigravity `hub_<port>.json` daemons.
+
+---
+
+## Repository Structure
+
+```text
+antigravity-phone-bridge/
+├── pc-bridge/
+│   ├── server.js           # LAN HTTP + WebSocket + UDP discovery server
+│   ├── remoteHelper.js     # Persistent IPC wrapper for remote-worker.exe
+│   ├── RemoteWorker.cs     # Native .NET GDI+ screen capture & Win32 input worker
+│   ├── start-bridge.vbs    # Silent Windows background launcher
+│   ├── install.bat         # 1-click Windows setup & logon task installer
+│   └── package.json
+├── mobile-apk/
+│   ├── lib/main.dart       # Flutter Material 3 Android app
+│   └── android/            # Native AndroidManifest & MethodChannel file picker
+├── .gitignore
+├── LICENSE                 # MIT License
+└── README.md
+```
+
+---
+
+## PC Setup (Windows)
+
+### Prerequisites
+- **Windows 10 / 11**
+- **Node.js 18+**
+- **Antigravity** installed and running on the PC
+
+### 1-Click Install
+1. Clone the repository:
+   ```powershell
+   git clone https://github.com/jihadjamal01/antigravity-phone-bridge.git
+   cd antigravity-phone-bridge\pc-bridge
+   ```
+2. Compile the native remote worker (uses built-in Windows .NET Framework):
+   ```powershell
+   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /optimize /out:remote-worker.exe /r:System.Drawing.dll /r:System.Windows.Forms.dll RemoteWorker.cs
+   ```
+3. Run `install.bat` (installs npm packages, registers the `AntigravityPhoneBridge` logon task, and starts the server).
+
+### Manual Run
+```powershell
+cd pc-bridge
+npm install
+node server.js
+```
+A terminal QR code and LAN URL (`http://<LAN_IP>:7890/?token=<TOKEN>`) will be printed.
+
+---
+
+## Android App Setup
+
+### Build APK from Source
+Requires **Flutter SDK** and **Android SDK**:
+```powershell
+cd mobile-apk
+flutter pub get
+flutter build apk --release
+```
+Output APK: `mobile-apk/build/app/outputs/flutter-apk/app-release.apk`
+
+### Connect Phone to PC
+1. Connect your Android phone and Windows PC to the **same Wi-Fi network**.
+2. Open **Antigravity Bridge** on your phone.
+3. It will auto-discover your PC via UDP port `7891`, or tap the **Wi-Fi** icon to **Scan Wi-Fi**, **Paste URL**, or enter IP/Port/Token manually.
+
+---
+
+## HTTP & WebSocket API
+
+All requests require `?token=<TOKEN>` or header `x-bridge-token: <TOKEN>`.
+
+| Endpoint | Method | Description |
+| :--- | :--- | :--- |
+| `/api/conversations` | `GET` | List Antigravity chat sessions |
+| `/api/conversations/:id` | `GET` | Get parsed chat messages & active model |
+| `/api/conversations/new` | `POST` | Start a new chat (`{ prompt, model }`) |
+| `/api/conversations/:id/send` | `POST` | Send message (`{ content }`) |
+| `/api/models` | `GET` | List available AI models/tiers |
+| `/api/upload` | `POST` | Upload attachment (`{ filename, base64 }`) |
+| `/api/screenshot` | `GET` | Capture PC screen JPEG (`?q=60`) |
+| `/api/remote/input` | `POST` | Send mouse/keyboard input |
+| `/api/git/status` | `GET` | Git changed files & `+/-` line counts |
+| `/api/git/diff` | `GET` | Unified diff (`?file=...`) |
+| `/api/git/discard` | `POST` | Discard file or all working changes |
+| `/api/git/pull` / `commit` / `push` | `POST` | Git sync operations |
+| `/api/exec` | `POST` | Execute shell command in workspace |
+| `/api/clipboard` | `GET` / `POST` | Read or write Windows clipboard |
+| `ws://<ip>:7890/?token=...` | `WS` | Real-time chat updates & live screen stream |
+
+---
+
+## Security
+- Traffic stays strictly on your local Wi-Fi/LAN.
+- Every HTTP/WebSocket request is authenticated with a cryptographically random pairing token stored locally in `.bridge-token` (gitignored).
+- Never commit `.bridge-token` or `.agy-env.json`.
+
+## License
+[MIT](LICENSE)
