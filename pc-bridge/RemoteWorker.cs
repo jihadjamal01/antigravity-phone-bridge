@@ -13,11 +13,34 @@ class RemoteWorker {
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] static extern bool GetCursorInfo(out CURSORINFO pci);
   [DllImport("user32.dll")] static extern bool DrawIcon(IntPtr hDC, int X, int Y, IntPtr hIcon);
-  [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extra);
-  [DllImport("user32.dll")] static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr extra);
+  [DllImport("user32.dll")] static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
   [StructLayout(LayoutKind.Sequential)] struct POINT { public int X; public int Y; }
   [StructLayout(LayoutKind.Sequential)] struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT ptScreenPos; }
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public int mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }
+
+  static void MouseFlags(uint flags, int data = 0) {
+    var inp = new[] { new INPUT { type = 0, u = new INPUTUNION { mi = new MOUSEINPUT { dwFlags = flags, mouseData = data } } } };
+    SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  static void KeyVk(ushort vk, bool up) {
+    var inp = new[] { new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = vk, dwFlags = up ? 2u : 0u } } } };
+    SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  static void TypeUnicode(string txt) {
+    foreach (char ch in txt) {
+      var inputs = new[] {
+        new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wScan = ch, dwFlags = 4u } } },
+        new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wScan = ch, dwFlags = 6u } } }
+      };
+      SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
+  }
 
   static void Main() {
     SetProcessDPIAware();
@@ -59,21 +82,21 @@ class RemoteWorker {
           }
         } else if (cmd == "CLICK") {
           SetCursorPos(int.Parse(parts[1]), int.Parse(parts[2]));
-          mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-          mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+          MouseFlags(0x0002);
+          MouseFlags(0x0004);
           Console.WriteLine("OK");
         } else if (cmd == "DBLCLICK") {
           SetCursorPos(int.Parse(parts[1]), int.Parse(parts[2]));
-          mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-          mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+          MouseFlags(0x0002);
+          MouseFlags(0x0004);
           Thread.Sleep(40);
-          mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-          mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+          MouseFlags(0x0002);
+          MouseFlags(0x0004);
           Console.WriteLine("OK");
         } else if (cmd == "RCLICK") {
           SetCursorPos(int.Parse(parts[1]), int.Parse(parts[2]));
-          mouse_event(0x0008, 0, 0, 0, UIntPtr.Zero);
-          mouse_event(0x0010, 0, 0, 0, UIntPtr.Zero);
+          MouseFlags(0x0008);
+          MouseFlags(0x0010);
           Console.WriteLine("OK");
         } else if (cmd == "MOVE") {
           SetCursorPos(int.Parse(parts[1]), int.Parse(parts[2]));
@@ -84,24 +107,19 @@ class RemoteWorker {
           SetCursorPos(p.X + int.Parse(parts[1]), p.Y + int.Parse(parts[2]));
           Console.WriteLine("OK");
         } else if (cmd == "CLICKCUR") {
-          mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-          mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+          MouseFlags(0x0002);
+          MouseFlags(0x0004);
           Console.WriteLine("OK");
         } else if (cmd == "RCLICKCUR") {
-          mouse_event(0x0008, 0, 0, 0, UIntPtr.Zero);
-          mouse_event(0x0010, 0, 0, 0, UIntPtr.Zero);
+          MouseFlags(0x0008);
+          MouseFlags(0x0010);
           Console.WriteLine("OK");
         } else if (cmd == "SCROLL") {
-          mouse_event(0x0800, 0, 0, int.Parse(parts[1]), UIntPtr.Zero);
+          MouseFlags(0x0800, int.Parse(parts[1]));
           Console.WriteLine("OK");
         } else if (cmd == "TEXT") {
           string txt = Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]));
-          var sb = new StringBuilder();
-          foreach (char ch in txt) {
-            if ("+^%~(){}".IndexOf(ch) >= 0) sb.Append('{').Append(ch).Append('}');
-            else sb.Append(ch);
-          }
-          SendKeys.SendWait(sb.ToString());
+          TypeUnicode(txt);
           Console.WriteLine("OK");
         } else if (cmd == "KEY") {
           SendKeys.SendWait(parts[1]);
@@ -109,14 +127,14 @@ class RemoteWorker {
         } else if (cmd == "VK") {
           // Format: VK|mod1,mod2|vkCode  (e.g. VK|0x5B|0x44 for Win+D, or VK||0x5B for Win)
           var mods = parts[1].Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(s => Convert.ToByte(s, 16)).ToArray();
-          foreach (var m in mods) keybd_event(m, 0, 0, UIntPtr.Zero);
+            .Select(s => Convert.ToUInt16(s, 16)).ToArray();
+          foreach (var m in mods) KeyVk(m, false);
           if (parts.Length > 2 && !string.IsNullOrEmpty(parts[2])) {
-            byte vk = Convert.ToByte(parts[2], 16);
-            keybd_event(vk, 0, 0, UIntPtr.Zero);
-            keybd_event(vk, 0, 2, UIntPtr.Zero);
+            ushort vk = Convert.ToUInt16(parts[2], 16);
+            KeyVk(vk, false);
+            KeyVk(vk, true);
           }
-          for (int i = mods.Length - 1; i >= 0; i--) keybd_event(mods[i], 0, 2, UIntPtr.Zero);
+          for (int i = mods.Length - 1; i >= 0; i--) KeyVk(mods[i], true);
           Console.WriteLine("OK");
         } else {
           Console.WriteLine("ERR|unknown");

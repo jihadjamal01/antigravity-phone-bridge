@@ -18,7 +18,9 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
-                if (call.method == "pickFile") {
+                if (call.method == "getConfigDir") {
+                    result.success(filesDir.absolutePath)
+                } else if (call.method == "pickFile") {
                     if (pendingResult != null) {
                         result.error("BUSY", "Picker already open", null)
                         return@setMethodCallHandler

@@ -6,6 +6,9 @@
   "bin": {
     "agy-phone": "./server.js"
   },
+  "scripts": {
+    "test": "node test.js"
+  },
   "dependencies": {
     "qrcode": "^1.5.4",
     "ws": "^8.18.0"

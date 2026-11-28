@@ -256,6 +256,7 @@ async function api(path, opts = {}) {
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
+function showErr(err) { alert(err?.message || String(err)); }
 
 function setTab(name, btn) {
   document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
@@ -266,7 +267,9 @@ function setTab(name, btn) {
   if (name === 'screen' && !document.getElementById('screenImg').src) snapOnce();
 }
 
-function esc(s) { return s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 function renderMd(txt) {
   return esc(txt)
     .replace(/```(\w*)\n([\s\S]*?)```/g, (_,l,c) => `<pre><code>${c}</code></pre>`)
@@ -329,24 +332,28 @@ function renderMsgs(msgs) {
 function quickAsk(t) { document.getElementById('chatInput').value = t; sendChat(); }
 
 async function loadConvs(selId) {
-  const d = await api('/api/conversations');
-  const sel = document.getElementById('convSelect');
-  sel.innerHTML = '';
-  d.conversations.forEach(c => {
-    const o = document.createElement('option');
-    o.value = c.id; o.textContent = c.title;
-    sel.appendChild(o);
-  });
-  activeId = selId || activeId || (d.conversations[0]?.id || '');
-  if (activeId) { sel.value = activeId; await openConv(activeId); }
+  try {
+    const d = await api('/api/conversations');
+    const sel = document.getElementById('convSelect');
+    sel.innerHTML = '';
+    d.conversations.forEach(c => {
+      const o = document.createElement('option');
+      o.value = c.id; o.textContent = c.title;
+      sel.appendChild(o);
+    });
+    activeId = selId || activeId || (d.conversations[0]?.id || '');
+    if (activeId) { sel.value = activeId; await openConv(activeId); }
+  } catch (e) { showErr(e); }
 }
 
 async function openConv(id) {
-  activeId = id;
-  const d = await api('/api/conversations/' + encodeURIComponent(id));
-  if (d.model) document.getElementById('modelBtn').textContent = d.model;
-  renderMsgs(d.messages || []);
-  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type:'watch', conversationId:id }));
+  try {
+    activeId = id;
+    const d = await api('/api/conversations/' + encodeURIComponent(id));
+    if (d.model) document.getElementById('modelBtn').textContent = d.model;
+    renderMsgs(d.messages || []);
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type:'watch', conversationId:id }));
+  } catch (e) { showErr(e); }
 }
 document.getElementById('convSelect').onchange = e => openConv(e.target.value);
 
@@ -358,7 +365,14 @@ function onPickFile() {
     pendingAttach = { filename: f.name, base64: r.result.split(',')[1] };
     const chip = document.getElementById('attachChip');
     chip.style.display = 'block';
-    chip.innerHTML = `📎 ${esc(f.name)} <a href="#" onclick="pendingAttach=null;this.parentElement.style.display='none';return false;" style="color:var(--err)">[x]</a>`;
+    chip.innerHTML = '';
+    chip.append(`📎 ${f.name} `);
+    const clr = document.createElement('a');
+    clr.href = '#';
+    clr.style.color = 'var(--err)';
+    clr.textContent = '[x]';
+    clr.onclick = (ev) => { ev.preventDefault(); pendingAttach = null; chip.style.display = 'none'; };
+    chip.appendChild(clr);
   };
   r.readAsDataURL(f);
 }
@@ -368,67 +382,108 @@ async function sendChat() {
   let text = el.value.trim();
   if (!text && !pendingAttach) return;
   el.value = '';
-  if (pendingAttach) {
-    const up = await api('/api/upload', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(pendingAttach) });
-    pendingAttach = null;
-    document.getElementById('attachChip').style.display = 'none';
-    text = text ? `${text}\n\nAttached file: ${up.path}` : `Attached file: ${up.path}`;
-  }
-  if (!activeId) {
-    const r = await api('/api/conversations/new', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({prompt:text,model:selectedModel}) });
-    await loadConvs(r.conversationId);
-  } else {
-    await api('/api/conversations/' + encodeURIComponent(activeId) + '/send', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({content:text}) });
-  }
+  try {
+    if (pendingAttach) {
+      const up = await api('/api/upload', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(pendingAttach) });
+      pendingAttach = null;
+      document.getElementById('attachChip').style.display = 'none';
+      text = text ? `${text}\n\nAttached file: ${up.path}` : `Attached file: ${up.path}`;
+    }
+    if (!activeId) {
+      const r = await api('/api/conversations/new', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({prompt:text,model:selectedModel}) });
+      await loadConvs(r.conversationId);
+    } else {
+      await api('/api/conversations/' + encodeURIComponent(activeId) + '/send', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({content:text}) });
+    }
+  } catch (e) { showErr(e); }
 }
 
 async function newChat() {
   const p = prompt(`New chat (${selectedModel}):`);
   if (!p || !p.trim()) return;
-  const r = await api('/api/conversations/new', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({prompt:p.trim(),model:selectedModel}) });
-  await loadConvs(r.conversationId);
+  try {
+    const r = await api('/api/conversations/new', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({prompt:p.trim(),model:selectedModel}) });
+    await loadConvs(r.conversationId);
+  } catch (e) { showErr(e); }
 }
 
 async function openModelModal() {
-  if (!models.length) models = (await api('/api/models')).models || [];
-  const b = document.getElementById('modalBody');
-  b.innerHTML = '<h3>Select AI Model</h3>' + models.map(m =>
-    `<div class="git-item" onclick="selectedModel='${m.id}';document.getElementById('modelBtn').textContent='${m.id}';closeModal();newChat()"><div><b>${esc(m.label)}</b><div style="font-size:11px;color:var(--muted)">${esc(m.id)}</div></div></div>`
-  ).join('');
-  document.getElementById('modalBg').classList.add('open');
+  try {
+    if (!models.length) models = (await api('/api/models')).models || [];
+    const b = document.getElementById('modalBody');
+    b.innerHTML = '<h3>Select AI Model</h3>';
+    models.forEach(m => {
+      const item = document.createElement('div');
+      item.className = 'git-item';
+      item.innerHTML = `<div><b>${esc(m.label)}</b><div style="font-size:11px;color:var(--muted)">${esc(m.id)}</div></div>`;
+      item.addEventListener('click', () => {
+        selectedModel = m.id;
+        document.getElementById('modelBtn').textContent = m.id;
+        closeModal();
+        newChat();
+      });
+      b.appendChild(item);
+    });
+    document.getElementById('modalBg').classList.add('open');
+  } catch (e) { showErr(e); }
 }
 function closeModal() { document.getElementById('modalBg').classList.remove('open'); }
 
 async function loadGit() {
-  const wsData = await api('/api/workspace');
-  document.getElementById('wsPath').textContent = wsData.workspace || '';
-  const d = await api('/api/git/status');
-  document.getElementById('stFiles').textContent = d.files.length;
-  document.getElementById('stAdd').textContent = '+' + d.totalAdded;
-  document.getElementById('stDel').textContent = '-' + d.totalDeleted;
-  const list = document.getElementById('gitList');
-  list.innerHTML = d.files.length ? '' : '<div style="color:var(--muted);padding:16px;text-align:center;">Working tree clean.</div>';
-  d.files.forEach(f => {
-    const stColor = f.status.includes('D') ? 'var(--err)' : (f.status.includes('A') || f.status.includes('?')) ? 'var(--ok)' : 'var(--warn)';
-    const el = document.createElement('div');
-    el.className = 'git-item';
-    el.innerHTML = `<div class="badge-st" style="background:rgba(255,255,255,.05);color:${stColor}">${esc(f.status)}</div><div style="flex:1;min-width:0;cursor:pointer" onclick="viewDiff('${esc(f.file)}')"><div style="overflow:hidden;text-overflow:ellipsis;font-size:13px">${esc(f.file)}</div><div class="num" style="font-size:11px;color:var(--muted)">+${f.added}  -${f.deleted}</div></div><button class="btn err" onclick="gitAct('/api/git/discard',{file:'${esc(f.file)}'})">✕</button>`;
-    list.appendChild(el);
-  });
+  try {
+    const d = await api('/api/git/status');
+    document.getElementById('wsPath').textContent = d.workspace || '';
+    document.getElementById('stFiles').textContent = d.files.length;
+    document.getElementById('stAdd').textContent = '+' + d.totalAdded;
+    document.getElementById('stDel').textContent = '-' + d.totalDeleted;
+    const list = document.getElementById('gitList');
+    list.innerHTML = d.files.length ? '' : '<div style="color:var(--muted);padding:16px;text-align:center;">Working tree clean.</div>';
+    d.files.forEach(f => {
+      const stColor = f.status.includes('D') ? 'var(--err)' : (f.status.includes('A') || f.status.includes('?')) ? 'var(--ok)' : 'var(--warn)';
+      const el = document.createElement('div');
+      el.className = 'git-item';
+      const badge = document.createElement('div');
+      badge.className = 'badge-st';
+      badge.style.cssText = `background:rgba(255,255,255,.05);color:${stColor}`;
+      badge.textContent = f.status;
+      const info = document.createElement('div');
+      info.style.cssText = 'flex:1;min-width:0;cursor:pointer';
+      info.innerHTML = `<div style="overflow:hidden;text-overflow:ellipsis;font-size:13px">${esc(f.file)}</div><div class="num" style="font-size:11px;color:var(--muted)">+${f.added}  -${f.deleted}</div>`;
+      info.addEventListener('click', () => viewDiff(f.file));
+      const delBtn = document.createElement('button');
+      delBtn.className = 'btn err';
+      delBtn.textContent = '✕';
+      delBtn.addEventListener('click', () => gitAct('/api/git/discard', { file: f.file }));
+      el.append(badge, info, delBtn);
+      list.appendChild(el);
+    });
+  } catch (e) { showErr(e); }
 }
 async function viewDiff(file) {
-  const d = await api('/api/git/diff?file=' + encodeURIComponent(file));
-  document.getElementById('modalBody').innerHTML = `<b>${esc(file)}</b><pre class="out">${esc(d.diff)}</pre>`;
-  document.getElementById('modalBg').classList.add('open');
+  try {
+    const d = await api('/api/git/diff?file=' + encodeURIComponent(file));
+    document.getElementById('modalBody').innerHTML = `<b>${esc(file)}</b><pre class="out">${esc(d.diff)}</pre>`;
+    document.getElementById('modalBg').classList.add('open');
+  } catch (e) { showErr(e); }
 }
-async function gitAct(ep, body={}) { await api(ep,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); loadGit(); }
+async function gitAct(ep, body={}) {
+  try { await api(ep,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); loadGit(); }
+  catch (e) { showErr(e); }
+}
 async function gitCommit() { const m = prompt('Commit message:'); if (m) gitAct('/api/git/commit',{message:m}); }
-async function changeWorkspace() { const w = prompt('PC Workspace path:'); if (w) { await api('/api/workspace',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({workspace:w})}); loadGit(); } }
+async function changeWorkspace() {
+  const w = prompt('PC Workspace path:');
+  if (!w) return;
+  try { await api('/api/workspace',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({workspace:w})}); loadGit(); }
+  catch (e) { showErr(e); }
+}
 
 async function snapOnce() {
-  const d = await api('/api/screenshot?q=60');
-  screenMeta = {w:d.width,h:d.height,l:d.left,t:d.top};
-  document.getElementById('screenImg').src = 'data:image/jpeg;base64,' + d.base64;
+  try {
+    const d = await api('/api/screenshot?q=60');
+    screenMeta = {w:d.width,h:d.height,l:d.left,t:d.top};
+    document.getElementById('screenImg').src = 'data:image/jpeg;base64,' + d.base64;
+  } catch (e) { showErr(e); }
 }
 function toggleLive() {
   liveOn = !liveOn;
@@ -500,11 +555,13 @@ async function runCmd(preset) {
   const cmd = preset || document.getElementById('cmdIn').value.trim();
   if (!cmd) return;
   document.getElementById('cmdOut').textContent = 'Running...';
-  const r = await api('/api/exec',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command:cmd})});
-  document.getElementById('cmdOut').textContent = r.output || '(done)';
+  try {
+    const r = await api('/api/exec',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command:cmd})});
+    document.getElementById('cmdOut').textContent = r.output || '(done)';
+  } catch (e) { document.getElementById('cmdOut').textContent = 'Error: ' + (e.message || e); }
 }
-async function getClip() { document.getElementById('clipIn').value = (await api('/api/clipboard')).text || ''; }
-async function setClip() { await api('/api/clipboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:document.getElementById('clipIn').value})}); }
+async function getClip() { try { document.getElementById('clipIn').value = (await api('/api/clipboard')).text || ''; } catch (e) { showErr(e); } }
+async function setClip() { try { await api('/api/clipboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:document.getElementById('clipIn').value})}); } catch (e) { showErr(e); } }
 
 function connectWs() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';

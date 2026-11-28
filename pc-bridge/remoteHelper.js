@@ -28,21 +28,41 @@ class RemoteHelper {
         const line = this.buffer.slice(0, idx).trim();
         this.buffer = this.buffer.slice(idx + 1);
         const item = this.queue.shift();
-        if (item) item.resolve(line);
+        if (item) {
+          clearTimeout(item.timer);
+          item.resolve(line);
+        }
       }
+    });
+    this.proc.stderr.on('data', () => {});
+    this.proc.on('error', (err) => {
+      this._failAll(err);
     });
     this.proc.on('exit', () => {
-      this.proc = null;
-      while (this.queue.length) {
-        this.queue.shift().reject(new Error('RemoteHelper exited'));
-      }
+      this._failAll(new Error('RemoteHelper exited'));
     });
+  }
+
+  _failAll(err) {
+    this.proc = null;
+    this.buffer = '';
+    while (this.queue.length) {
+      const item = this.queue.shift();
+      clearTimeout(item.timer);
+      item.reject(err);
+    }
   }
 
   send(cmdLine) {
     if (!this.proc) this.start();
     return new Promise((resolve, reject) => {
-      this.queue.push({ resolve, reject });
+      const timer = setTimeout(() => {
+        const idx = this.queue.findIndex((q) => q.resolve === resolve);
+        if (idx !== -1) this.queue.splice(idx, 1);
+        if (this.proc) this.proc.kill();
+        reject(new Error('RemoteHelper command timed out'));
+      }, 10_000);
+      this.queue.push({ resolve, reject, timer });
       this.proc.stdin.write(cmdLine + '\n');
     });
   }

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -163,9 +162,21 @@ class _BridgeShellState extends State<BridgeShell> {
     super.dispose();
   }
 
+  Future<String> _configFilePath() async {
+    try {
+      final dir = await _pickerChannel.invokeMethod<String>('getConfigDir');
+      if (dir != null && dir.isNotEmpty) return '$dir/agy_bridge_cfg.json';
+    } catch (_) {}
+    return '${Directory.systemTemp.path}/agy_bridge_cfg.json';
+  }
+
   Future<void> _loadSavedConfig() async {
     try {
-      final f = File('${Directory.systemTemp.path}/agy_bridge_cfg.json');
+      var f = File(await _configFilePath());
+      if (!await f.exists()) {
+        final legacy = File('${Directory.systemTemp.path}/agy_bridge_cfg.json');
+        if (await legacy.exists()) f = legacy;
+      }
       if (await f.exists()) {
         final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
         if ((j['host'] ?? '').toString().isNotEmpty) {
@@ -175,6 +186,7 @@ class _BridgeShellState extends State<BridgeShell> {
             _token = (j['token'] ?? '').toString();
             _pcName = (j['pcName'] ?? 'PC').toString();
           });
+          await _saveConfig();
         }
       }
     } catch (_) {}
@@ -182,7 +194,7 @@ class _BridgeShellState extends State<BridgeShell> {
 
   Future<void> _saveConfig() async {
     try {
-      final f = File('${Directory.systemTemp.path}/agy_bridge_cfg.json');
+      final f = File(await _configFilePath());
       await f.writeAsString(jsonEncode({'host': _host, 'port': _port, 'token': _token, 'pcName': _pcName}));
     } catch (_) {}
   }
@@ -190,7 +202,12 @@ class _BridgeShellState extends State<BridgeShell> {
   Future<void> _autoConnect() async {
     await _loadSavedConfig();
     await _discoverLanPc();
-    if (_host.isEmpty || _token.isEmpty) return;
+    if (_host.isEmpty) return;
+    if (_token.isEmpty) {
+      _toast('Found $_pcName — enter pairing token or paste URL');
+      if (mounted) _settingsDialog();
+      return;
+    }
     await _measurePing();
     await _loadModels();
     await _loadConversations();
@@ -223,7 +240,7 @@ class _BridgeShellState extends State<BridgeShell> {
           if (dg == null) return;
           try {
             final data = jsonDecode(utf8.decode(dg.data)) as Map<String, dynamic>;
-            if (data['ip'] != null && data['token'] != null) {
+            if (data['ip'] != null) {
               found[data['ip'].toString()] = data;
             }
           } catch (_) {}
@@ -236,10 +253,17 @@ class _BridgeShellState extends State<BridgeShell> {
         setState(() {
           _discoveredPcs = list;
           if (_host.isEmpty || list.length == 1) {
-            _host = list.first['ip'].toString();
-            _port = int.tryParse(list.first['port'].toString()) ?? 7890;
-            _token = list.first['token'].toString();
-            _pcName = (list.first['name'] ?? 'PC').toString();
+            final first = list.first;
+            final newHost = first['ip'].toString();
+            if (_host != newHost && (first['token'] ?? '').toString().isEmpty) {
+              // Keep existing token only if re-discovering same host
+            }
+            _host = newHost;
+            _port = int.tryParse(first['port'].toString()) ?? 7890;
+            if ((first['token'] ?? '').toString().isNotEmpty) {
+              _token = first['token'].toString();
+            }
+            _pcName = (first['name'] ?? 'PC').toString();
           }
         });
         await _saveConfig();
@@ -252,8 +276,9 @@ class _BridgeShellState extends State<BridgeShell> {
     return found.values.toList();
   }
 
-  Future<Map<String, dynamic>> _api(String path, {String method = 'GET', Map<String, dynamic>? body}) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+  Future<Map<String, dynamic>> _api(String path,
+      {String method = 'GET', Map<String, dynamic>? body, Duration timeout = const Duration(seconds: 8)}) async {
+    final client = HttpClient()..connectionTimeout = timeout;
     try {
       final req = await client.openUrl(method, Uri.parse('http://$_host:$_port$path'));
       req.headers.set('x-bridge-token', _token);
@@ -311,6 +336,9 @@ class _BridgeShellState extends State<BridgeShell> {
       if (_activeId != null) await _openConversation(_activeId!);
     } catch (e) {
       _toast('Connect failed: $e');
+      if (e.toString().contains('Unauthorized') && mounted) {
+        _settingsDialog();
+      }
     }
   }
 
@@ -336,6 +364,7 @@ class _BridgeShellState extends State<BridgeShell> {
   void _connectWs() {
     _reconnectTimer?.cancel();
     _ws?.close();
+    if (_host.isEmpty || _token.isEmpty) return;
     WebSocket.connect('ws://$_host:$_port/?token=${Uri.encodeComponent(_token)}').then((ws) {
       if (!mounted) {
         ws.close();
@@ -518,7 +547,7 @@ class _BridgeShellState extends State<BridgeShell> {
               child: ListView.separated(
                 shrinkWrap: true,
                 itemCount: _conversations.length,
-                separatorBuilder: (_, __) => const Divider(height: 1, color: _border),
+                separatorBuilder: (_, _) => const Divider(height: 1, color: _border),
                 itemBuilder: (_, i) {
                   final c = _conversations[i];
                   final selected = c.id == _activeId;
@@ -603,6 +632,9 @@ class _BridgeShellState extends State<BridgeShell> {
           .toList();
       if (mounted) {
         setState(() {
+          if ((d['workspace'] ?? '').toString().isNotEmpty) {
+            _workspace = d['workspace'].toString();
+          }
           _isGitRepo = d['isRepo'] == true;
           _gitFiles = files;
           _totalAdded = int.tryParse(d['totalAdded'].toString()) ?? 0;
@@ -676,9 +708,13 @@ class _BridgeShellState extends State<BridgeShell> {
                   padding: const EdgeInsets.all(12),
                   children: diffText.split('\n').map((line) {
                     Color color = _muted;
-                    if (line.startsWith('+') && !line.startsWith('+++')) color = _emerald;
-                    else if (line.startsWith('-') && !line.startsWith('---')) color = _rose;
-                    else if (line.startsWith('@@')) color = _accent;
+                    if (line.startsWith('+') && !line.startsWith('+++')) {
+                      color = _emerald;
+                    } else if (line.startsWith('-') && !line.startsWith('---')) {
+                      color = _rose;
+                    } else if (line.startsWith('@@')) {
+                      color = _accent;
+                    }
                     return Text(line, style: TextStyle(fontFamily: 'monospace', fontSize: 12, color: color));
                   }).toList(),
                 ),
@@ -737,9 +773,13 @@ class _BridgeShellState extends State<BridgeShell> {
 
   void _cycleScreenMode() {
     setState(() {
-      if (_screenMode == 'touch') _screenMode = 'cursor';
-      else if (_screenMode == 'cursor') _screenMode = 'zoom';
-      else _screenMode = 'touch';
+      if (_screenMode == 'touch') {
+        _screenMode = 'cursor';
+      } else if (_screenMode == 'cursor') {
+        _screenMode = 'zoom';
+      } else {
+        _screenMode = 'touch';
+      }
     });
   }
 
@@ -1092,12 +1132,44 @@ class _BridgeShellState extends State<BridgeShell> {
   }
 
   Future<void> _workspaceDialog() async {
+    List<String> repos = [];
+    try {
+      final d = await _api('/api/workspace');
+      if ((d['workspace'] ?? '').toString().isNotEmpty) {
+        _workspace = d['workspace'].toString();
+      }
+      repos = (d['repos'] as List<dynamic>? ?? []).map((e) => e.toString()).toList();
+    } catch (_) {}
+    if (!mounted) return;
     final ctrl = TextEditingController(text: _workspace);
     final dir = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('PC Workspace Folder'),
-        content: TextField(controller: ctrl, decoration: const InputDecoration(hintText: r'C:\path\to\repo')),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (repos.isNotEmpty) ...[
+                const Text('Detected Git Repos', style: TextStyle(fontSize: 12, color: _muted)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: repos
+                      .map((r) => ActionChip(
+                            label: Text(r.split(RegExp(r'[/\\]')).last, style: const TextStyle(fontSize: 12)),
+                            onPressed: () => Navigator.pop(ctx, r),
+                          ))
+                      .toList(),
+                ),
+                const SizedBox(height: 12),
+              ],
+              TextField(controller: ctrl, decoration: const InputDecoration(hintText: r'C:\path\to\repo')),
+            ],
+          ),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Set')),
@@ -1121,6 +1193,9 @@ class _BridgeShellState extends State<BridgeShell> {
     final tokenCtrl = TextEditingController(text: _token);
     bool hideToken = true;
     bool scanning = false;
+    bool connecting = false;
+    String? sheetMsg;
+    Color sheetMsgColor = _rose;
 
     showModalBottomSheet<void>(
       context: context,
@@ -1162,7 +1237,7 @@ class _BridgeShellState extends State<BridgeShell> {
                             Text(
                               _connected
                                   ? '$_host:$_port${_pingMs != null ? '  •  ${_pingMs}ms' : ''}'
-                                  : 'Scan Wi-Fi or paste bridge URL',
+                                  : 'Scan Wi-Fi or paste bridge URL / token',
                               style: const TextStyle(fontSize: 12, color: _muted),
                             ),
                           ],
@@ -1190,12 +1265,22 @@ class _BridgeShellState extends State<BridgeShell> {
                           onPressed: scanning
                               ? null
                               : () async {
-                                  setSheet(() => scanning = true);
+                                  setSheet(() {
+                                    scanning = true;
+                                    sheetMsg = null;
+                                  });
                                   final list = await _discoverLanPc();
                                   if (list.isNotEmpty) {
                                     hostCtrl.text = _host;
                                     portCtrl.text = _port.toString();
-                                    tokenCtrl.text = _token;
+                                    if (_token.isNotEmpty) tokenCtrl.text = _token;
+                                    sheetMsg = tokenCtrl.text.trim().isEmpty
+                                        ? 'Found $_pcName. Enter token from pc-bridge/.bridge-token.'
+                                        : 'Found $_pcName.';
+                                    sheetMsgColor = _accent;
+                                  } else {
+                                    sheetMsg = 'No PC found on Wi-Fi.';
+                                    sheetMsgColor = _rose;
                                   }
                                   setSheet(() => scanning = false);
                                 },
@@ -1217,9 +1302,21 @@ class _BridgeShellState extends State<BridgeShell> {
                               if (uri.hasPort) portCtrl.text = uri.port.toString();
                               final tok = uri.queryParameters['token'];
                               if (tok != null && tok.isNotEmpty) tokenCtrl.text = tok;
-                              _toast('URL imported');
+                              setSheet(() {
+                                sheetMsg = 'URL imported.';
+                                sheetMsgColor = _emerald;
+                              });
+                            } else if (RegExp(r'^[0-9a-fA-F]{8,}$').hasMatch(raw)) {
+                              tokenCtrl.text = raw;
+                              setSheet(() {
+                                sheetMsg = 'Token pasted.';
+                                sheetMsgColor = _emerald;
+                              });
                             } else {
-                              _toast('Copy bridge URL first');
+                              setSheet(() {
+                                sheetMsg = 'Clipboard does not contain a bridge URL or token.';
+                                sheetMsgColor = _rose;
+                              });
                             }
                           },
                           icon: const Icon(Icons.content_paste_go, size: 18),
@@ -1251,9 +1348,10 @@ class _BridgeShellState extends State<BridgeShell> {
                             onTap: () {
                               hostCtrl.text = pc['ip'].toString();
                               portCtrl.text = (pc['port'] ?? 7890).toString();
-                              tokenCtrl.text = (pc['token'] ?? '').toString();
+                              final tok = (pc['token'] ?? '').toString();
+                              if (tok.isNotEmpty) tokenCtrl.text = tok;
                               setState(() => _pcName = (pc['name'] ?? 'PC').toString());
-                              setSheet(() {});
+                              setSheet(() => sheetMsg = null);
                             },
                           ),
                         )),
@@ -1295,38 +1393,105 @@ class _BridgeShellState extends State<BridgeShell> {
                   TextField(
                     controller: tokenCtrl,
                     obscureText: hideToken,
+                    onChanged: (_) => setSheet(() {}),
                     decoration: InputDecoration(
                       labelText: 'Pairing Token',
+                      hintText: 'From pc-bridge/.bridge-token or QR URL',
                       filled: true,
                       fillColor: _bg,
                       isDense: true,
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                      suffixIcon: IconButton(
-                        icon: Icon(hideToken ? Icons.visibility : Icons.visibility_off, size: 18),
-                        onPressed: () => setSheet(() => hideToken = !hideToken),
+                      suffixIcon: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.content_paste, size: 18),
+                            tooltip: 'Paste token',
+                            onPressed: () async {
+                              final clip = await Clipboard.getData('text/plain');
+                              final raw = (clip?.text ?? '').trim();
+                              if (raw.isNotEmpty) {
+                                final uri = Uri.tryParse(raw);
+                                tokenCtrl.text = (uri != null && (uri.queryParameters['token'] ?? '').isNotEmpty)
+                                    ? uri.queryParameters['token']!
+                                    : raw;
+                                setSheet(() => sheetMsg = null);
+                              }
+                            },
+                          ),
+                          IconButton(
+                            icon: Icon(hideToken ? Icons.visibility : Icons.visibility_off, size: 18),
+                            onPressed: () => setSheet(() => hideToken = !hideToken),
+                          ),
+                        ],
                       ),
                     ),
                   ),
+                  if (sheetMsg != null) ...[
+                    const SizedBox(height: 10),
+                    Text(sheetMsg!, style: TextStyle(fontSize: 12, color: sheetMsgColor)),
+                  ],
                   const SizedBox(height: 14),
                   SizedBox(
                     width: double.infinity,
                     height: 46,
                     child: FilledButton(
-                      onPressed: () async {
-                        setState(() {
-                          _host = hostCtrl.text.trim();
-                          _port = int.tryParse(portCtrl.text.trim()) ?? 7890;
-                          _token = tokenCtrl.text.trim();
-                        });
-                        await _saveConfig();
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        await _measurePing();
-                        await _loadModels();
-                        await _loadConversations();
-                        await _loadWorkspace();
-                        _connectWs();
-                      },
-                      child: const Text('Save & Connect', style: TextStyle(fontWeight: FontWeight.bold)),
+                      onPressed: connecting
+                          ? null
+                          : () async {
+                              final h = hostCtrl.text.trim();
+                              final p = int.tryParse(portCtrl.text.trim()) ?? 7890;
+                              var t = tokenCtrl.text.trim();
+                              if (h.isEmpty) {
+                                setSheet(() {
+                                  sheetMsg = 'Enter PC LAN IP.';
+                                  sheetMsgColor = _rose;
+                                });
+                                return;
+                              }
+                              setSheet(() {
+                                connecting = true;
+                                sheetMsg = t.isEmpty ? 'Click "Yes" on your PC screen to approve pairing...' : null;
+                                sheetMsgColor = _accent;
+                              });
+                              setState(() {
+                                _host = h;
+                                _port = p;
+                                _token = t;
+                              });
+                              try {
+                                if (t.isEmpty) {
+                                  final pr = await _api('/api/pair',
+                                      method: 'POST', body: {'device': 'Android'}, timeout: const Duration(seconds: 35));
+                                  t = (pr['token'] ?? '').toString();
+                                  if (t.isEmpty) throw Exception('Pairing declined');
+                                  tokenCtrl.text = t;
+                                  setState(() => _token = t);
+                                }
+                                await _api('/api/workspace');
+                                await _saveConfig();
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                await _measurePing();
+                                await _loadModels();
+                                await _loadConversations();
+                                await _loadWorkspace();
+                                _connectWs();
+                              } catch (e) {
+                                setSheet(() {
+                                  connecting = false;
+                                  sheetMsg = 'Connect failed: $e';
+                                  sheetMsgColor = _rose;
+                                });
+                              }
+                            },
+                      child: connecting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                            )
+                          : Text(tokenCtrl.text.trim().isEmpty ? 'Pair with PC' : 'Save & Connect',
+                              style: const TextStyle(fontWeight: FontWeight.bold)),
                     ),
                   ),
                 ],
@@ -1473,7 +1638,14 @@ class _BridgeShellState extends State<BridgeShell> {
                       const SizedBox(height: 10),
                       const Text('Antigravity CLI Bridge', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                       const SizedBox(height: 4),
-                      Text('Connected to $_pcName ($_host)', style: const TextStyle(fontSize: 12, color: _muted)),
+                      Text(
+                        _connected
+                            ? 'Connected to $_pcName ($_host)'
+                            : _host.isEmpty
+                                ? 'Tap Wi-Fi icon to pair with PC'
+                                : 'Disconnected from $_pcName ($_host)',
+                        style: const TextStyle(fontSize: 12, color: _muted),
+                      ),
                     ],
                   ),
                 )
@@ -2133,16 +2305,24 @@ class _BridgeShellState extends State<BridgeShell> {
                 children: [
                   FilledButton.tonal(
                     onPressed: () async {
-                      final d = await _api('/api/clipboard');
-                      _clipCtrl.text = (d['text'] ?? '').toString();
+                      try {
+                        final d = await _api('/api/clipboard');
+                        _clipCtrl.text = (d['text'] ?? '').toString();
+                      } catch (e) {
+                        _toast('Clipboard error: $e');
+                      }
                     },
                     child: const Text('Get PC Clipboard'),
                   ),
                   const SizedBox(width: 8),
                   FilledButton(
                     onPressed: () async {
-                      await _api('/api/clipboard', method: 'POST', body: {'text': _clipCtrl.text});
-                      _toast('Copied to PC clipboard');
+                      try {
+                        await _api('/api/clipboard', method: 'POST', body: {'text': _clipCtrl.text});
+                        _toast('Copied to PC clipboard');
+                      } catch (e) {
+                        _toast('Clipboard error: $e');
+                      }
                     },
                     child: const Text('Send to PC'),
                   ),

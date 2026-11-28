@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn, exec } = require('child_process');
+const { spawn, exec, execFile } = require('child_process');
 const { URL } = require('url');
 const QRCode = require('qrcode');
 const { WebSocketServer, WebSocket } = require('ws');
@@ -19,8 +19,89 @@ const BRAIN_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
 const AGENTAPI_BAT = path.join(os.homedir(), '.gemini', 'antigravity', 'bin', 'agentapi.bat');
 const PORT = Number(process.env.PORT || 7890);
 const TOKEN_FILE = path.join(__dirname, '.bridge-token');
+const MAX_BODY_BYTES = 25 * 1024 * 1024;
 
-let activeWorkspace = process.env.AGY_WORKSPACE || path.join(os.homedir(), '.gemini', 'antigravity', 'scratch');
+const GEMINI_DIR = path.join(os.homedir(), '.gemini').toLowerCase();
+
+function findGitRoot(targetPath) {
+  if (!targetPath) return '';
+  let cur = path.resolve(String(targetPath));
+  try {
+    if (!fs.existsSync(cur)) return '';
+    if (!fs.statSync(cur).isDirectory()) cur = path.dirname(cur);
+  } catch {
+    return '';
+  }
+  while (cur) {
+    if (fs.existsSync(path.join(cur, '.git'))) return cur;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return '';
+}
+
+function detectGitRepoFromTranscript(raw) {
+  const lines = String(raw || '').split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    try {
+      const entry = JSON.parse(line);
+      const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
+      for (let j = calls.length - 1; j >= 0; j--) {
+        const args = calls[j]?.args || {};
+        for (const key of ['Path', 'Cwd', 'TargetDir', 'Directory', 'Workspace']) {
+          const val = cleanArgVal(args[key]);
+          if (!val || val.toLowerCase().startsWith(GEMINI_DIR)) continue;
+          const root = findGitRoot(val);
+          if (root) return root;
+        }
+      }
+    } catch {}
+  }
+  return '';
+}
+
+function listRecentGitWorkspaces(current = '') {
+  const found = new Map();
+  const addIfGit = (p) => {
+    const root = findGitRoot(p);
+    if (root) {
+      const key = process.platform === 'win32' ? root.toLowerCase() : root;
+      if (!found.has(key)) found.set(key, root);
+    }
+  };
+  if (current) addIfGit(current);
+  addIfGit(__dirname);
+  try {
+    const entries = fs.readdirSync(BRAIN_DIR, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && d.name !== 'tempmediaStorage')
+      .map((d) => ({ p: getTranscriptPath(d.name) }))
+      .filter((x) => fs.existsSync(x.p))
+      .map((x) => ({ p: x.p, mtime: fs.statSync(x.p).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime)
+      .slice(0, 10);
+    for (const item of entries) {
+      try {
+        const root = detectGitRepoFromTranscript(fs.readFileSync(item.p, 'utf8'));
+        if (root) addIfGit(root);
+      } catch {}
+    }
+  } catch {}
+  const devRoot = path.dirname(findGitRoot(__dirname) || 'C:\\Dev');
+  try {
+    if (fs.existsSync(devRoot)) {
+      for (const d of fs.readdirSync(devRoot, { withFileTypes: true })) {
+        if (d.isDirectory()) addIfGit(path.join(devRoot, d.name));
+      }
+    }
+  } catch {}
+  return Array.from(found.values());
+}
+
+let manualWorkspace = Boolean(process.env.AGY_WORKSPACE);
+let activeWorkspace = process.env.AGY_WORKSPACE || listRecentGitWorkspaces()[0] || path.join(os.homedir(), '.gemini', 'antigravity', 'scratch');
 
 function getOrCreateToken() {
   if (process.env.AGY_BRIDGE_TOKEN) return process.env.AGY_BRIDGE_TOKEN;
@@ -28,11 +109,17 @@ function getOrCreateToken() {
     const saved = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
     if (saved) return saved;
   } catch {}
-  const fresh = crypto.randomBytes(6).toString('hex');
+  const fresh = crypto.randomBytes(16).toString('hex');
   fs.writeFileSync(TOKEN_FILE, fresh, 'utf8');
   return fresh;
 }
 const TOKEN = getOrCreateToken();
+
+function isValidToken(candidate) {
+  const a = Buffer.from(String(candidate || ''), 'utf8');
+  const b = Buffer.from(TOKEN, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 function getPrimaryLanIp() {
   const ifaces = os.networkInterfaces();
@@ -239,38 +326,24 @@ function runShell(command, cwd = activeWorkspace) {
   });
 }
 
-function captureScreenBase64() {
-  const tmpPng = path.join(os.tmpdir(), `agy-snap-${Date.now()}.png`);
-  const ps = [
-    "$ErrorActionPreference = 'Stop';",
-    'Add-Type -AssemblyName System.Windows.Forms,System.Drawing;',
-    '$b = [System.Windows.Forms.SystemInformation]::VirtualScreen;',
-    '$bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height);',
-    '$g = [System.Drawing.Graphics]::FromImage($bmp);',
-    '$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size);',
-    `$bmp.Save('${tmpPng.replace(/'/g, "''")}', [System.Drawing.Imaging.ImageFormat]::Png);`,
-    '$g.Dispose(); $bmp.Dispose();'
-  ].join(' ');
-  return new Promise((resolve, reject) => {
-    exec(`powershell -NoProfile -Command "${ps}"`, { windowsHide: true, timeout: 15_000 }, async (err) => {
-      try {
-        if (err) return reject(err);
-        const buf = await fs.promises.readFile(tmpPng);
-        await fs.promises.unlink(tmpPng).catch(() => {});
-        resolve(buf.toString('base64'));
-      } catch (e) {
-        reject(e);
-      }
+function runCmdFile(bin, args, cwd = activeWorkspace) {
+  return new Promise((resolve) => {
+    execFile(bin, args, { cwd, timeout: 25_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        code: err?.code ?? 0,
+        output: [stdout, stderr, err && !stderr ? err.message : ''].filter(Boolean).join('\n').trimEnd()
+      });
     });
   });
 }
 
 async function getGitChanges(cwd) {
-  const statusRes = await runShell('git status --porcelain', cwd);
+  const statusRes = await runCmdFile('git', ['status', '--porcelain'], cwd);
   if (!statusRes.ok && statusRes.output.includes('not a git repository')) {
-    return { isRepo: false, files: [], totalAdded: 0, totalDeleted: 0 };
+    return { workspace: cwd, isRepo: false, files: [], totalAdded: 0, totalDeleted: 0 };
   }
-  const numRes = await runShell('git diff --numstat', cwd);
+  const numRes = await runCmdFile('git', ['diff', '--numstat'], cwd);
   const stats = new Map();
   for (const line of numRes.output.split(/\r?\n/)) {
     const parts = line.split('\t');
@@ -286,21 +359,39 @@ async function getGitChanges(cwd) {
   let totalDeleted = 0;
   for (const line of statusRes.output.split(/\r?\n/)) {
     if (!line.trim()) continue;
-    const status = line.slice(0, 2).trim();
-    const file = line.slice(3).trim();
+    const m = line.match(/^\s*([MADRCU?!]{1,2})\s+(.+)$/);
+    if (!m) continue;
+    const status = m[1];
+    let file = m[2].trim();
+    if (file.includes(' -> ')) file = file.split(' -> ').pop().trim();
+    if (file.startsWith('"') && file.endsWith('"') && file.length >= 2) file = file.slice(1, -1);
     const st = stats.get(file) || { added: 0, deleted: 0 };
     totalAdded += st.added;
     totalDeleted += st.deleted;
     files.push({ file, status, added: st.added, deleted: st.deleted });
   }
-  return { isRepo: true, files, totalAdded, totalDeleted };
+  return { workspace: cwd, isRepo: true, files, totalAdded, totalDeleted };
 }
 
 function readJson(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on('data', (c) => chunks.push(c));
+    let total = 0;
+    let settled = false;
+    req.on('data', (c) => {
+      if (settled) return;
+      total += c.length;
+      if (total > MAX_BODY_BYTES) {
+        settled = true;
+        req.destroy();
+        reject(new Error('Payload too large'));
+        return;
+      }
+      chunks.push(c);
+    });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       try {
         const raw = Buffer.concat(chunks).toString('utf8');
         resolve(raw ? JSON.parse(raw) : {});
@@ -308,7 +399,12 @@ function readJson(req) {
         reject(new Error('Invalid JSON'));
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
   });
 }
 
@@ -345,10 +441,51 @@ function ensureWatch(convId) {
   watchers.set(convId, watcher);
 }
 
+function cleanupWatchers() {
+  const active = new Set(clients.values());
+  for (const [convId, watcher] of watchers.entries()) {
+    if (!active.has(convId)) {
+      watcher.close();
+      watchers.delete(convId);
+    }
+  }
+}
+
+let pairPending = false;
+function promptPcPairApproval(clientIp) {
+  return new Promise((resolve) => {
+    const safeIp = String(clientIp || '').replace(/[^0-9a-fA-F.:]/g, '');
+    const ps = [
+      'Add-Type -AssemblyName System.Windows.Forms;',
+      `$r = [System.Windows.Forms.MessageBox]::Show("Allow Antigravity Bridge pairing from ${safeIp}?", "Antigravity Phone Bridge", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question, [System.Windows.Forms.MessageBoxDefaultButton]::Button2, [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly);`,
+      'if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { exit 0 } else { exit 1 }'
+    ].join(' ');
+    execFile('powershell', ['-NoProfile', '-Command', ps], { timeout: 30_000, windowsHide: true }, (err) => {
+      resolve(!err);
+    });
+  });
+}
+
 const server = http.createServer(async (req, res) => {
   const reqUrl = new URL(req.url || '/', 'http://localhost');
+  if (req.method === 'POST' && reqUrl.pathname === '/api/pair') {
+    if (pairPending) {
+      sendJson(res, 429, { ok: false, error: 'Pairing prompt already open on PC' });
+      return;
+    }
+    pairPending = true;
+    try {
+      const ip = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+      const ok = await promptPcPairApproval(ip);
+      if (ok) sendJson(res, 200, { ok: true, token: TOKEN });
+      else sendJson(res, 403, { ok: false, error: 'Pairing declined or timed out on PC' });
+    } finally {
+      pairPending = false;
+    }
+    return;
+  }
   const reqToken = req.headers['x-bridge-token'] || reqUrl.searchParams.get('token') || '';
-  if (reqToken !== TOKEN) {
+  if (!isValidToken(reqToken)) {
     res.writeHead(401, { 'Content-Type': 'text/plain' });
     res.end('Unauthorized');
     return;
@@ -382,6 +519,10 @@ const AVAILABLE_MODELS = [
     if (req.method === 'GET' && convMatch) {
       const id = decodeURIComponent(convMatch[1]);
       const raw = await fs.promises.readFile(getTranscriptPath(id), 'utf8');
+      if (!manualWorkspace) {
+        const detected = detectGitRepoFromTranscript(raw);
+        if (detected) activeWorkspace = detected;
+      }
       const { messages, model } = parseTranscriptLines(raw);
       sendJson(res, 200, { conversationId: id, model, messages });
       return;
@@ -437,14 +578,15 @@ const AVAILABLE_MODELS = [
     }
 
     if (req.method === 'GET' && reqUrl.pathname === '/api/workspace') {
-      sendJson(res, 200, { workspace: activeWorkspace });
+      sendJson(res, 200, { workspace: activeWorkspace, repos: listRecentGitWorkspaces(activeWorkspace) });
       return;
     }
 
     if (req.method === 'POST' && reqUrl.pathname === '/api/workspace') {
       const body = await readJson(req);
       const dir = String(body.workspace || '').trim();
-      if (!dir || !fs.existsSync(dir)) throw new Error('Directory not found');
+      if (!dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error('Directory not found');
+      manualWorkspace = true;
       activeWorkspace = dir;
       sendJson(res, 200, { workspace: activeWorkspace });
       return;
@@ -459,8 +601,8 @@ const AVAILABLE_MODELS = [
     if (req.method === 'GET' && reqUrl.pathname === '/api/git/diff') {
       const cwd = reqUrl.searchParams.get('cwd') || activeWorkspace;
       const file = reqUrl.searchParams.get('file') || '';
-      const cmd = file ? `git diff -- "${file.replace(/"/g, '')}"` : 'git diff';
-      const r = await runShell(cmd, cwd);
+      const args = file ? ['diff', '--', file] : ['diff'];
+      const r = await runCmdFile('git', args, cwd);
       sendJson(res, 200, { diff: r.output || '(no diff)' });
       return;
     }
@@ -469,32 +611,39 @@ const AVAILABLE_MODELS = [
       const body = await readJson(req);
       const cwd = String(body.cwd || activeWorkspace);
       const file = String(body.file || '').trim();
-      const cmd = file
-        ? `git checkout -- "${file.replace(/"/g, '')}" 2>nul || git clean -fd -- "${file.replace(/"/g, '')}"`
-        : 'git checkout -- . && git clean -fd';
-      const r = await runShell(cmd, cwd);
+      let r;
+      if (file) {
+        r = await runCmdFile('git', ['checkout', '--', file], cwd);
+        if (!r.ok) r = await runCmdFile('git', ['clean', '-fd', '--', file], cwd);
+      } else {
+        r = await runCmdFile('git', ['checkout', '--', '.'], cwd);
+        const c = await runCmdFile('git', ['clean', '-fd'], cwd);
+        if (!r.ok || !c.ok) r = { ok: r.ok && c.ok, code: c.code || r.code, output: [r.output, c.output].filter(Boolean).join('\n') };
+      }
       sendJson(res, 200, r);
       return;
     }
 
     if (req.method === 'POST' && reqUrl.pathname === '/api/git/pull') {
       const body = await readJson(req);
-      const r = await runShell('git pull', String(body.cwd || activeWorkspace));
+      const r = await runCmdFile('git', ['pull'], String(body.cwd || activeWorkspace));
       sendJson(res, 200, r);
       return;
     }
 
     if (req.method === 'POST' && reqUrl.pathname === '/api/git/push') {
       const body = await readJson(req);
-      const r = await runShell('git push', String(body.cwd || activeWorkspace));
+      const r = await runCmdFile('git', ['push'], String(body.cwd || activeWorkspace));
       sendJson(res, 200, r);
       return;
     }
 
     if (req.method === 'POST' && reqUrl.pathname === '/api/git/commit') {
       const body = await readJson(req);
-      const msg = String(body.message || 'Update from phone').replace(/"/g, '\\"');
-      const r = await runShell(`git add -A && git commit -m "${msg}"`, String(body.cwd || activeWorkspace));
+      const msg = String(body.message || 'Update from phone').trim() || 'Update from phone';
+      const cwd = String(body.cwd || activeWorkspace);
+      const addRes = await runCmdFile('git', ['add', '-A'], cwd);
+      const r = addRes.ok ? await runCmdFile('git', ['commit', '-m', msg], cwd) : addRes;
       sendJson(res, 200, r);
       return;
     }
@@ -527,7 +676,8 @@ const AVAILABLE_MODELS = [
     res.writeHead(404);
     res.end('Not found');
   } catch (err) {
-    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    const status = err.message === 'Payload too large' ? 413 : 400;
+    res.writeHead(status, { 'Content-Type': 'text/plain' });
     res.end(err.message || String(err));
   }
 });
@@ -598,12 +748,13 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     stopStream();
     clients.delete(ws);
+    cleanupWatchers();
   });
 });
 
 server.on('upgrade', (req, socket, head) => {
   const reqUrl = new URL(req.url || '/', 'http://localhost');
-  if (reqUrl.searchParams.get('token') !== TOKEN) {
+  if (!isValidToken(reqUrl.searchParams.get('token'))) {
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
     socket.destroy();
     return;
@@ -624,14 +775,17 @@ const udp = dgram.createSocket('udp4');
 udp.on('message', (msg, rinfo) => {
   if (msg.toString().trim() === 'AGY_DISCOVER') {
     const ip = getPrimaryLanIp();
-    const payload = JSON.stringify({
+    const payloadObj = {
       name: os.hostname(),
       ip,
       port: PORT,
-      token: TOKEN,
-      url: `http://${ip}:${PORT}/?token=${TOKEN}`
-    });
-    udp.send(payload, rinfo.port, rinfo.address);
+      requiresToken: true
+    };
+    if (process.env.AGY_DISCOVER_TOKEN === '1') {
+      payloadObj.token = TOKEN;
+      payloadObj.url = `http://${ip}:${PORT}/?token=${TOKEN}`;
+    }
+    udp.send(JSON.stringify(payloadObj), rinfo.port, rinfo.address);
   }
 });
 udp.on('error', () => {});
